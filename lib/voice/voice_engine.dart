@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -18,8 +19,7 @@ import 'language_detector.dart';
 /// Which TTS engine was used for the last utterance.
 enum VoiceEngineType { edgeTts, azureTts, elevenLabs, flutterTts }
 
-/// Dual-layer voice engine: Azure primary → ElevenLabs secondary.
-/// (flutter_tts fallback is DISABLED — can be re-enabled later)
+/// Multi-engine voice: ElevenLabs → Edge TTS → on-device flutter_tts.
 ///
 /// Guarantees:
 ///   - No audio overlap — stops previous audio before new speech
@@ -46,6 +46,11 @@ class VoiceEngine {
 
   bool _initialized = false;
   bool _isSpeaking = false;
+  bool _disposed = false;
+
+  /// Monotonic counter incremented on every stop/dispose/new-speak so an
+  /// in-flight TTS synthesis never starts playing after the user cancelled.
+  int _speechEpoch = 0;
 
   /// Debounce guard — minimum gap between speak() calls.
   DateTime _lastSpeakTime = DateTime(2000);
@@ -59,6 +64,14 @@ class VoiceEngine {
   int _azureSuccesses = 0;
   int _elevenLabsSuccesses = 0;
   int _fallbackCount = 0;
+
+  /// Set once an Edge TTS server/WebSocket 403/500 failure is seen this session
+  /// so we don't add latency on every sentence before falling back.
+  bool _edgeTtsBlocked = false;
+
+  /// Set once an ElevenLabs key/quota failure is seen so we don't hammer a
+  /// dead key on every sentence (each failed call still costs latency).
+  bool _elevenLabsBlocked = false;
 
   bool get isSpeaking => _isSpeaking;
   int get totalCalls => _totalCalls;
@@ -106,7 +119,7 @@ class VoiceEngine {
       'Edge TTS $edgeTtsStatus, '
       'Azure $azureStatus, '
       'ElevenLabs $elevenLabsStatus, '
-      'flutter_tts DISABLED',
+      'flutter_tts ENABLED (final fallback)',
     );
   }
 
@@ -120,7 +133,12 @@ class VoiceEngine {
   ///   1. Stop previous audio
   ///   2. Debounce check
   ///   3. Edge TTS (hi-IN-SwaraNeural) — only engine
-  Future<void> speak(String text, String locale) async {
+  Future<void> speak(
+    String text,
+    String locale, {
+    EmotionTag emotion = EmotionTag.neutral,
+    VoidCallback? onPlaybackStarted,
+  }) async {
     if (text.trim().isEmpty) return;
 
     // ── Debounce guard ──
@@ -136,33 +154,78 @@ class VoiceEngine {
 
     // ── Stop previous audio (single pass — no double stop) ──
     await stop();
+    if (_disposed) return;
 
+    final epoch = _speechEpoch;
     _totalCalls++;
     _isSpeaking = true;
 
-    // ── Only Edge TTS — SwaraNeural voice ──
-    final success = await _tryEdgeTts(text, locale);
-    if (success) {
-      _isSpeaking = false;
-      return;
+    // ── Primary: ElevenLabs (Simran) — warm, concerned Hindi/English neural voice ──
+    if (_elevenLabs.isConfigured && !_elevenLabsBlocked) {
+      final ok = await _tryElevenLabs(
+        text,
+        epoch,
+        emotion: emotion,
+        onPlaybackStarted: onPlaybackStarted,
+      );
+      if (_disposed || epoch != _speechEpoch) {
+        _isSpeaking = false;
+        return;
+      }
+      if (ok) {
+        _isSpeaking = false;
+        return;
+      }
     }
 
+    // ── Secondary: Edge TTS — hi-IN-SwaraNeural / en-IN-NeerjaNeural ──
+    if (!_edgeTtsBlocked) {
+      final success = await _tryEdgeTts(
+        text,
+        locale,
+        epoch,
+        onPlaybackStarted: onPlaybackStarted,
+      );
+      if (_disposed || epoch != _speechEpoch) {
+        _isSpeaking = false;
+        return;
+      }
+      if (success) {
+        _isSpeaking = false;
+        return;
+      }
+    }
+
+    // ── Fallback: on-device Google neural TTS (reads Devanagari natively) ──
     AppLogger.warn(
       LogCategory.lifecycle,
-      '[VOICE] Edge TTS failed — no TTS available',
+      '[VOICE] Edge TTS unavailable → using on-device flutter_tts (hi-IN/en-IN)',
     );
+    try {
+      if (!_disposed && epoch == _speechEpoch) {
+        onPlaybackStarted?.call();
+        await _tts.speakInLanguage(text, locale);
+      }
+    } catch (e) {
+      AppLogger.warn(LogCategory.lifecycle, '[VOICE] Device TTS failed: $e');
+    }
     _isSpeaking = false;
   }
 
   /// Speak with emotion-aware voice modulation.
-  /// Edge TTS handles emotion naturally via neural model.
   Future<void> speakWithEmotion(
     String text,
     String locale,
-    dynamic emotion,
-  ) async {
-    // Edge TTS neural voice handles emotion naturally — just call speak()
-    await speak(text, locale);
+    dynamic emotion, {
+    VoidCallback? onPlaybackStarted,
+  }) async {
+    final tag = emotion is EmotionTag ? emotion : EmotionTag.neutral;
+    await speak(
+      text,
+      locale,
+      emotion: tag,
+      onPlaybackStarted: onPlaybackStarted,
+    );
   }
 
   // ══════════════════════════════════════════════════════
@@ -176,7 +239,12 @@ class VoiceEngine {
   /// Attempt to synthesize and play via Edge TTS (free Microsoft Neural voices).
   /// Same voices as Azure but no subscription key needed.
   /// Returns true on success, false on any failure (triggering next fallback).
-  Future<bool> _tryEdgeTts(String text, String locale) async {
+  Future<bool> _tryEdgeTts(
+    String text,
+    String locale,
+    int epoch, {
+    VoidCallback? onPlaybackStarted,
+  }) async {
     final stopwatch = Stopwatch()..start();
 
     // Always use SwaraNeural — the only voice we want
@@ -199,9 +267,10 @@ class VoiceEngine {
         voiceName: voiceName,
       );
       stopwatch.stop();
+      if (_disposed || epoch != _speechEpoch) return false;
 
       // ── Play the audio ──
-      await _playAudioBytes(audioBytes);
+      await _playAudioBytes(audioBytes, onPlaybackStarted: onPlaybackStarted);
 
       _azureSuccesses++; // reuse counter (same voices)
 
@@ -213,6 +282,9 @@ class VoiceEngine {
     } on EdgeTtsException catch (e) {
       stopwatch.stop();
       _fallbackCount++;
+      if (e.reason == EdgeTtsFailReason.serverError) {
+        _edgeTtsBlocked = true;
+      }
 
       AppLogger.warn(
         LogCategory.lifecycle,
@@ -361,9 +433,50 @@ class VoiceEngine {
     clean = clean.replaceAll(RegExp(r'\([^)]*\)'), '');
     // Remove quotation marks that cause pauses
     clean = clean.replaceAll(RegExp(r'["""\u201C\u201D]'), '');
-    // Replace ellipsis with period for cleaner pacing
-    clean = clean.replaceAll('...', '. ');
-    clean = clean.replaceAll('…', '. ');
+    // Replace ellipsis with clean pause
+    clean = clean.replaceAll('...', ', ');
+    clean = clean.replaceAll('…', ', ');
+    // Expand medical/common abbreviations so TTS pronounces every word crisply
+    clean = clean.replaceAllMapped(
+      RegExp(r'(\d+)\s*/\s*(\d+)'),
+      (m) => '${m.group(1)} over ${m.group(2)}',
+    );
+    clean = clean.replaceAllMapped(
+      RegExp(r'(\d+)\s*%'),
+      (m) => '${m.group(1)} percent',
+    );
+    clean = clean.replaceAllMapped(
+      RegExp(r'₹\s*(\d+(?:\.\d+)?)'),
+      (m) => '${m.group(1)} rupees',
+    );
+    clean = clean.replaceAllMapped(
+      RegExp(r'\bRs\.?\s*(\d+(?:\.\d+)?)', caseSensitive: false),
+      (m) => '${m.group(1)} rupees',
+    );
+    clean = clean.replaceAllMapped(
+      RegExp(r'(\d+(?:\.\d+)?)\s*°\s*C\b', caseSensitive: false),
+      (m) => '${m.group(1)} degrees Celsius',
+    );
+    clean = clean.replaceAllMapped(
+      RegExp(r'(\d+(?:\.\d+)?)\s*°\s*F\b', caseSensitive: false),
+      (m) => '${m.group(1)} degrees Fahrenheit',
+    );
+    clean = clean.replaceAll(RegExp(r'\bDr\.\s*', caseSensitive: false), 'Doctor ');
+    clean = clean.replaceAll(RegExp(r'\bTab\.\s*', caseSensitive: false), 'Tablet ');
+    clean = clean.replaceAll(RegExp(r'\bCap\.\s*', caseSensitive: false), 'Capsule ');
+    clean = clean.replaceAll(RegExp(r'\bBP\b'), 'Blood Pressure');
+    clean = clean.replaceAll(RegExp(r'\bHR\b'), 'Heart Rate');
+    clean = clean.replaceAll(RegExp(r'\bSpO2\b', caseSensitive: false), 'oxygen level');
+    clean = clean.replaceAll(RegExp(r'\bbpm\b', caseSensitive: false), 'beats per minute');
+    clean = clean.replaceAll(RegExp(r'\bmg/dL\b', caseSensitive: false), 'milligrams per deciliter');
+    clean = clean.replaceAll(RegExp(r'\bSOS\b'), 'S O S');
+    clean = clean.replaceAll(RegExp(r'\bOTP\b'), 'O T P');
+    clean = clean.replaceAll(RegExp(r'(\d+)\s*mg\b', caseSensitive: false), r'$1 milligrams');
+    clean = clean.replaceAll(RegExp(r'(\d+)\s*ml\b', caseSensitive: false), r'$1 milliliters');
+    clean = clean.replaceAll(RegExp(r'(\d+)\s*hrs?\b', caseSensitive: false), r'$1 hours');
+    clean = clean.replaceAll(RegExp(r'(\d+)\s*mins?\b', caseSensitive: false), r'$1 minutes');
+    // Ensure clean breathing space after Hindi purna viram and punctuation
+    clean = clean.replaceAll(RegExp(r'([।,.!?])([^\s])'), r'$1 $2');
     // Collapse multiple spaces
     clean = clean.replaceAll(RegExp(r'\s+'), ' ').trim();
     return clean;
@@ -371,21 +484,47 @@ class VoiceEngine {
 
   /// Attempt to synthesize and play via ElevenLabs.
   /// Returns true on success, false on any failure (triggering fallback).
-  Future<bool> _tryElevenLabs(String text) async {
+  Future<bool> _tryElevenLabs(
+    String text,
+    int epoch, {
+    EmotionTag emotion = EmotionTag.neutral,
+    VoidCallback? onPlaybackStarted,
+  }) async {
     final stopwatch = Stopwatch()..start();
 
     try {
+      final clean = _lightCleanForElevenLabs(text);
+      if (clean.isEmpty) return false;
+
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] Using ElevenLabs male=$isMaleVoice — '
-        '"${text.length > 50 ? '${text.substring(0, 50)}...' : text}"',
+        '[VOICE] Using ElevenLabs male=$isMaleVoice emotion=${emotion.name} — '
+        '"${clean.length > 50 ? '${clean.substring(0, 50)}...' : clean}"',
       );
 
-      final audioBytes = await _elevenLabs.synthesize(text, isMale: isMaleVoice);
-      stopwatch.stop();
+      if (ApiConfig.isElevenLabsProxy) {
+        final directUrl = await _elevenLabs.synthesizeDirectUrl(
+          clean,
+          isMale: isMaleVoice,
+          emotion: emotion,
+        );
+        stopwatch.stop();
+        if (_disposed || epoch != _speechEpoch) return false;
+        if (directUrl == null || directUrl.isEmpty) return false;
 
-      // ── Play the audio ──
-      await _playAudioBytes(audioBytes);
+        await _playAudioUrl(directUrl, onPlaybackStarted: onPlaybackStarted);
+      } else {
+        final audioBytes = await _elevenLabs.synthesize(
+          clean,
+          isMale: isMaleVoice,
+          emotion: emotion,
+        );
+        stopwatch.stop();
+        if (_disposed || epoch != _speechEpoch) return false;
+
+        // ── Play the audio ──
+        await _playAudioBytes(audioBytes, onPlaybackStarted: onPlaybackStarted);
+      }
 
       _elevenLabsSuccesses++;
 
@@ -398,9 +537,16 @@ class VoiceEngine {
       stopwatch.stop();
       _fallbackCount++;
 
+      // A bad key / exhausted quota won't fix itself this session.
+      if (e.reason == ElevenLabsFailReason.invalidApiKey ||
+          e.reason == ElevenLabsFailReason.quotaExceeded ||
+          e.reason == ElevenLabsFailReason.notConfigured) {
+        _elevenLabsBlocked = true;
+      }
+
       AppLogger.warn(
         LogCategory.lifecycle,
-        '[VOICE] ElevenLabs failed (${e.reason.name}) → fallback to flutter_tts — '
+        '[VOICE] ElevenLabs failed (${e.reason.name}) → fallback to next engine — '
         '${stopwatch.elapsedMilliseconds}ms — ${e.message}',
       );
       return false;
@@ -410,7 +556,7 @@ class VoiceEngine {
 
       AppLogger.warn(
         LogCategory.lifecycle,
-        '[VOICE] ElevenLabs unexpected error → fallback to flutter_tts — $e',
+        '[VOICE] ElevenLabs unexpected error → fallback to next engine — $e',
       );
       return false;
     }
@@ -420,18 +566,61 @@ class VoiceEngine {
   //  AUDIO PLAYBACK
   // ══════════════════════════════════════════════════════
 
-  /// Play raw MP3 bytes via just_audio — low-latency, immediate start.
-  Future<void> _playAudioBytes(Uint8List bytes) async {
+  /// Stream MP3 audio directly from a URL via just_audio (no download/disk delay).
+  Future<void> _playAudioUrl(
+    String url, {
+    VoidCallback? onPlaybackStarted,
+  }) async {
     try {
+      await _audioPlayer.setUrl(url);
+      // Natural 1.0 pitch & 1.0 speed prevents any vocal strain or time-stretch artifacts
+      try {
+        await _audioPlayer.setPitch(1.0);
+        await _audioPlayer.setSpeed(1.0);
+      } catch (_) {}
+      onPlaybackStarted?.call();
+      await _audioPlayer.play();
+    } catch (e) {
+      AppLogger.error(
+        LogCategory.lifecycle,
+        '[VOICE] Audio URL playback failed: $e',
+      );
+      rethrow;
+    }
+  }
+
+  /// Play raw MP3 bytes via just_audio — low-latency, immediate start.
+  Future<void> _playAudioBytes(
+    Uint8List bytes, {
+    VoidCallback? onPlaybackStarted,
+  }) async {
+    try {
+      // Resolve a writable directory — `/tmp` does not exist on Android and
+      // silently broke playback when the temp-dir lookup failed at startup.
+      String dirPath = _tempDir ?? '';
+      if (dirPath.isEmpty) {
+        try {
+          dirPath = (await getTemporaryDirectory()).path;
+        } catch (_) {
+          dirPath = Directory.systemTemp.path;
+        }
+      }
+
       // Write to temp file (just_audio needs a file/URL source)
       final tempFile = File(
-        '${_tempDir ?? '/tmp'}/eldercare_tts_${DateTime.now().millisecondsSinceEpoch}.mp3',
+        '$dirPath/eldercare_tts_${DateTime.now().microsecondsSinceEpoch}.mp3',
       );
       await tempFile.writeAsBytes(bytes, flush: true);
 
       await _audioPlayer.setFilePath(tempFile.path);
+      // Play at natural 1.0 pitch & 1.0 speed so there is zero vocal strain
+      try {
+        await _audioPlayer.setPitch(1.0);
+        await _audioPlayer.setSpeed(1.0);
+      } catch (_) {}
 
       // play() blocks until playback completes naturally
+      onPlaybackStarted?.call();
       await _audioPlayer.play();
 
       // Async cleanup — don't block
@@ -503,6 +692,7 @@ class VoiceEngine {
 
   /// Stop ALL audio — Edge TTS/ElevenLabs (just_audio) and flutter_tts.
   Future<void> stop() async {
+    _speechEpoch++;
     _isSpeaking = false;
 
     // Stop just_audio player (used by Edge TTS + ElevenLabs)
@@ -518,6 +708,7 @@ class VoiceEngine {
 
   /// Clean up all resources.
   Future<void> dispose() async {
+    _disposed = true;
     await stop();
     await _audioPlayer.dispose();
     _tts.dispose();

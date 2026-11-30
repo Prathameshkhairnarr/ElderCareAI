@@ -60,7 +60,7 @@ class OfflineCommandHandler {
       );
     }
 
-    if (RegExp(r'(medication|medicine dikhao|dawai dikhao|open medicine|दवा|दवाइयां|मेडिसिन दिखाओ)', caseSensitive: false).hasMatch(text)) {
+    if (RegExp(r'(open medicine|open medication|show medication|show medicines|medicine dikhao|dawai dikhao|मेडिसिन दिखाओ|दवाइयां दिखाओ|दवा की लिस्ट)', caseSensitive: false).hasMatch(text)) {
       return OfflineResult(
         spokenResponse: isHindi ? 'Dawai ka list khol rahi hoon.' : 'Opening medication list.',
         actionJson: jsonEncode({"action": "navigate", "value": "medication"}),
@@ -96,18 +96,26 @@ class OfflineCommandHandler {
   // ══════════════════════════════════════════════
 
   bool _matchesTime(String text) {
-    // Removed \b because Dart word boundaries do not work with Devanagari Unicode
-    final reg = RegExp(r'(time|tym|samay|waqt|kitne baje|kitne bje|kya time|kitna baja|kis time|टाइम|समय|कितने बजे|वक़्त|बज रहे)', caseSensitive: false);
+    final reg = RegExp(
+      r'(what time|current time|tell.*time|time kya|kya time|kitne baje|kitne bje|kitna baja|samay kya|टाइम क्या|क्या टाइम|कितने बजे|समय क्या|कितना बजा)',
+      caseSensitive: false,
+    );
     return reg.hasMatch(text);
   }
 
   bool _matchesDate(String text) {
-    final reg = RegExp(r'(date|tarikh|tareek|aaj kya|aaj ka din|din kya|today|kaunsa din|kaun sa din|aj date|डेट|तारीख|आज|दिन क्या|कौन सा दिन)', caseSensitive: false);
+    final reg = RegExp(
+      r"(what('?s| is) (the )?date|today'?s date|what day is (it|today)|aaj ki tarikh|aaj ki tareek|aaj kaunsa din|aaj kaun sa din|aaj date|आज की तारीख|आज कौन सा दिन|तारीख क्या)",
+      caseSensitive: false,
+    );
     return reg.hasMatch(text);
   }
 
   bool _matchesBattery(String text) {
-    final reg = RegExp(r'(battery|batery|charge|charg|kitna charge|phone charge|बैटरी|चार्ज|फ़ोन चार्ज)', caseSensitive: false);
+    final reg = RegExp(
+      r'(battery level|phone battery|battery percentage|kitna charge|kitni battery|phone charge|बैटरी कितनी|चार्ज कितना)',
+      caseSensitive: false,
+    );
     return reg.hasMatch(text);
   }
 

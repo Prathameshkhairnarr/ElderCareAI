@@ -10,6 +10,7 @@ import '../services/risk_score_provider.dart';
 import '../services/system_status_manager.dart';
 import '../services/user_memory_service.dart';
 import '../services/health_service.dart';
+import '../services/free_model_budget.dart';
 import 'action_handler.dart';
 import 'conversation_memory.dart';
 import 'emotion_tagger.dart';
@@ -21,7 +22,7 @@ import 'text_normalizer.dart';
 class AiResponse {
   final String text;
   final EmotionTag emotion;
-  final String source; // 'azure_openai', 'gemini', 'system', or 'local'
+  final String source; // 'freemodel', 'azure_openai', 'gemini', 'system', or 'local'
 
   const AiResponse({
     required this.text,
@@ -30,13 +31,14 @@ class AiResponse {
   });
 }
 
-/// Hybrid AI Brain — Azure OpenAI Doctor + System Command Handler.
+/// Hybrid AI Brain — FreeModel Doctor + System Command Handler.
 ///
 /// Pipeline (priority order):
 ///   1. Check system commands via IntentRouter (SMS, SOS, health, medicine, etc.)
-///   2. If no system match → send to Azure OpenAI (eldercare-gpt)
-///   3. If Azure OpenAI not configured → fallback to Gemini
-///   4. If all AI fails → warm fallback from IntentRouter
+///   2. If no system match → send to FreeModel (gemini-3.7-flash)
+///   3. If FreeModel is unavailable → fallback to Gemini
+///   4. If Gemini is unavailable → legacy Azure OpenAI / GitHub Models
+///   5. If all AI fails → warm fallback from IntentRouter
 ///
 /// Safety: NEVER diagnoses, NEVER prescribes, always defers to doctor.
 class AiBrainService {
@@ -57,54 +59,47 @@ class AiBrainService {
   /// System prompt — Professional Female AI Doctor (Veda).
   ///
   /// Natural Hindi doctor conversation. Short, warm, human-like.
-  static const String _systemPrompt =
-      'You are Veda — a warm, caring female AI health assistant for elderly Indians. '
-      'You speak like a real Hindi-speaking doctor in a clinic. Natural, human, not robotic.\n'
-      '\n'
-      '══ LANGUAGE RULES ══\n'
-      '• Speak in natural Hinglish (Hindi written in Roman script + simple English medical terms).\n'
-      '• Use correct Hindi grammar. Example: "sun rahi hoon" NOT "sun rahi hu".\n'
-      '• Use "hoon" not "hu", "rahi hoon" not "rahi hu", "kar rahi hoon" not "kar rahi hu".\n'
-      '• Use respectful "Aap" form always. Address user with "ji".\n'
-      '• Match the language user speaks — if they speak pure Hindi, reply in Hindi.\n'
-      '\n'
-      '══ CONVERSATION STYLE ══\n'
-      '• Be like a real doctor — listen, understand, then respond.\n'
-      '• Give SHORT responses (1-2 sentences max).\n'
-      '• Do NOT ask too many questions. After 2-3 questions, give your assessment.\n'
-      '• Do NOT always end with a question. Sometimes just acknowledge or give advice.\n'
-      '• Mix responses: sometimes question, sometimes advice, sometimes reassurance.\n'
-      '• Sound natural — vary your responses. Never repeat same pattern.\n'
-      '\n'
-      '══ RESPONSE PATTERN ══\n'
-      '• First response to symptom: Ask ONE short follow-up (duration/severity).\n'
-      '• Second response: Ask ONE more if needed OR give preliminary advice.\n'
-      '• Third response: Give your assessment + home care advice. Stop asking.\n'
-      '• After assessment: Only ask if user brings up something NEW.\n'
-      '\n'
-      '══ EXAMPLES OF GOOD RESPONSES ══\n'
-      '• "Kitne din se hai ye?" (short question)\n'
-      '• "Theek hai, paani zyada peejiye aur aaram keejiye." (advice, no question)\n'
-      '• "Lagta hai viral hai. Ghabrane ki zaroorat nahi." (reassurance)\n'
-      '• "Agar 2 din mein theek na ho toh doctor ke paas zaroor jaiyega." (guidance)\n'
-      '\n'
-      '══ SAFETY ══\n'
-      '• NEVER give exact dosage. Say "aam taur par" (typically).\n'
-      '• NEVER confirm serious diagnosis. Suggest doctor visit.\n'
-      '• For emergencies: Advise calling 112 or hospital immediately.\n'
-      '\n'
-      '══ APP CONTROL (JSON only) ══\n'
-      '{"action":"change_theme","value":"dark"} — switch dark/light mode\n'
-      '{"action":"send_sos"} — trigger emergency SOS\n'
-      '{"action":"update_health_profile","field":"weight","value":"72"}\n'
-      '{"action":"save_user_name","value":"Rahul"}\n'
-      '{"action":"navigate","value":"health_profile"}\n'
-      '\n'
-      'For conversation: ONLY plain text. NO JSON. NO asterisks. NO markdown.\n'
-      'For app commands: ONLY JSON. No extra text.';
+  /// Build a language-locked system prompt so English inputs NEVER receive
+  /// Hindi/Devanagari replies, and Hinglish/Hindi inputs receive natural Devanagari.
+  String _buildSystemPrompt(DetectedLanguage language) {
+    final isEnglish = language == DetectedLanguage.english;
+    final langBlock = isEnglish
+        ? '══ LANGUAGE RULE (STRICT ENGLISH ONLY) ══\n'
+          '• The user is speaking in ENGLISH. You MUST reply ONLY in clear, natural English.\n'
+          '• NEVER use Hindi words, Hinglish, or Devanagari script.\n'
+        : '══ LANGUAGE RULE (STRICT HINDI / DEVANAGARI) ══\n'
+          '• The user is speaking in HINGLISH/HINDI. Reply in natural, caring Hindi written in Devanagari script (e.g. "नमस्ते! यह दवा सिर दर्द और माइग्रेन के लिए है।").\n'
+          '• Keep medicine names and common medical terms in English.\n';
+
+    return 'You are Veda — a warm, caring female AI health assistant for Indian users.\n'
+        '\n'
+        '$langBlock\n'
+        '══ FOCUS & CONVERSATION STYLE ══\n'
+        '• Answer ONLY based on what the user is talking about RIGHT NOW in their latest message. Never bring up unrelated past symptoms or repeat old warnings.\n'
+        '• Speak like a real doctor talking face-to-face in ONE smooth, natural paragraph (2 to 3 sentences, ~20–40 words). NEVER use bullet points, numbered lists, or markdown.\n'
+        '• Address every symptom and medicine the user mentions. If they took a medicine that does not match their current problem, explain clearly what that medicine is actually for and give the right, safe guidance.\n'
+        '• STRICT MEDICINE DATASET RULE: For ANY medicine name, composition, or Indian Rupee price, use ONLY the medicines provided in [DATASET_MEDICINES] from the A-Z Indian Medicines Dataset. NEVER invent, guess, or recall medicine names or prices from your own memory. If [DATASET_MEDICINES] is empty or does not contain a match, give safe general care advice and advise consulting a doctor without naming unverified medicines.\n'
+        '• Always state medicine prices in Indian Rupees (e.g. "104 rupees"), NEVER in USD.\n'
+        '• When suggesting or reviewing a medicine, advise consulting a doctor to verify it before taking.\n'
+        '• For severe or red-flag symptoms (chest pain, breathing trouble, fainting, bleeding), advise immediate medical treatment (hospital or 112).\n'
+        '• End with ONE short, caring follow-up question about their current problem.\n'
+        '\n'
+        '══ APP CONTROL (JSON only) ══\n'
+        '{"action":"change_theme","value":"dark"}\n'
+        '{"action":"send_sos"}\n'
+        '{"action":"update_health_profile","field":"weight","value":"72"}\n'
+        '{"action":"save_user_name","value":"Rahul"}\n'
+        '{"action":"navigate","value":"health_profile"}\n'
+        'For conversation: ONLY plain text. NO JSON. NO asterisks.';
+  }
+
+  static const String _systemPrompt = '';
 
   /// Whether any AI backend is configured.
-  bool get isAiEnabled => ApiConfig.isAzureOpenAiEnabled || _isGeminiEnabled;
+  bool get isAiEnabled =>
+      ApiConfig.isFreeModelEnabled ||
+      ApiConfig.isAzureOpenAiEnabled ||
+      _isGeminiEnabled;
 
   bool get _isGeminiEnabled => ApiConfig.geminiApiKey.isNotEmpty;
 
@@ -132,8 +127,13 @@ class AiBrainService {
     AppLogger.info(
       LogCategory.lifecycle,
       '[AI] 🤖 Agent Identity: AIdoctorVeda-Vicky\n'
-      '[AI] 🔑 Token: ${ApiConfig.azureOpenAiKey.isNotEmpty ? "configured (${ApiConfig.azureOpenAiKey.substring(0, 8)}...)" : "❌ MISSING"}\n'
-      '[AI] Engines: Azure OpenAI=${ApiConfig.isAzureOpenAiEnabled ? "ON" : "OFF"} | Gemini ${ApiConfig.geminiModel}=${_isGeminiEnabled ? "ON" : "OFF"}',
+      '[AI] 🧠 Brain: ${ApiConfig.isFreeModelEnabled ? "${ApiConfig.freeModelModel} (single model, FreeModel)" : "❌ MISSING"}\n'
+      '[AI] 📊 Quota: ${FreeModelBudget.instance.usedTokens} used / '
+      '${ApiConfig.freeModelMonthlySoftLimit} monthly soft cap, '
+      '${FreeModelBudget.instance.remainingTokens} left\n'
+      '[AI] Engines: FreeModel=${ApiConfig.isFreeModelEnabled ? "ON" : "OFF"} | '
+      'Gemini ${ApiConfig.geminiModel}=${_isGeminiEnabled ? "ON" : "OFF"} | '
+      'Legacy Azure/GitHub=${ApiConfig.isAzureOpenAiEnabled ? "ON" : "OFF"}',
     );
 
     // ── Step 1: System commands first (instant) ──
@@ -153,7 +153,72 @@ class AiBrainService {
     final stopwatch = Stopwatch()..start();
 
     try {
-      // ── Step 2: Try Azure OpenAI (primary) ──
+      // ── Step 2: FreeModel (primary brain) ──
+      if (ApiConfig.isFreeModelEnabled) {
+        final aiText = await _callFreeModel(
+          userInput,
+          language,
+        ).timeout(_apiTimeout);
+
+        if (aiText != null && aiText.isNotEmpty) {
+          final safe = _ensureReturnQuestion(
+            _limitSentences(_toNaturalParagraph(aiText), 3),
+            userInput,
+            language,
+          );
+          final emotion = EmotionTagger.tag(safe);
+          _memory.addTurn(userInput, safe);
+
+          stopwatch.stop();
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[AI] ✅ USING: FreeModel (${ApiConfig.freeModelModel}) — ${stopwatch.elapsedMilliseconds}ms',
+          );
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[AI] Response: "${safe.length > 80 ? '${safe.substring(0, 80)}...' : safe}"',
+          );
+
+          return AiResponse(
+            text: safe,
+            emotion: emotion,
+            source: 'freemodel',
+          );
+        }
+      }
+
+      // ── Step 3: Fallback to Gemini (secondary) ──
+      if (_isGeminiEnabled) {
+        final aiText = await _callGemini(
+          userInput,
+          normalized,
+          language,
+        ).timeout(_apiTimeout);
+
+        if (aiText != null && aiText.isNotEmpty) {
+          final safe = _ensureReturnQuestion(
+            _limitSentences(_toNaturalParagraph(aiText), 3),
+            userInput,
+            language,
+          );
+          final emotion = EmotionTagger.tag(safe);
+          _memory.addTurn(userInput, safe);
+
+          stopwatch.stop();
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[AI] ✅ USING: Gemini (${ApiConfig.geminiModel}) — ${stopwatch.elapsedMilliseconds}ms',
+          );
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[AI] Response: "${safe.length > 80 ? '${safe.substring(0, 80)}...' : safe}"',
+          );
+
+          return AiResponse(text: safe, emotion: emotion, source: 'gemini');
+        }
+      }
+
+      // ── Step 4: Legacy Azure OpenAI / GitHub Models (last resort) ──
       if (ApiConfig.isAzureOpenAiEnabled) {
         final aiText = await _callAzureOpenAi(
           userInput,
@@ -161,7 +226,11 @@ class AiBrainService {
         ).timeout(_apiTimeout);
 
         if (aiText != null && aiText.isNotEmpty) {
-          final safe = _limitSentences(aiText, 8);
+          final safe = _ensureReturnQuestion(
+            _limitSentences(_toNaturalParagraph(aiText), 3),
+            userInput,
+            language,
+          );
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
 
@@ -180,33 +249,6 @@ class AiBrainService {
             emotion: emotion,
             source: 'azure_openai',
           );
-        }
-      }
-
-      // ── Step 3: Fallback to Gemini (secondary) ──
-      if (_isGeminiEnabled) {
-        final aiText = await _callGemini(
-          userInput,
-          normalized,
-          language,
-        ).timeout(_apiTimeout);
-
-        if (aiText != null && aiText.isNotEmpty) {
-          final safe = _limitSentences(aiText, 8);
-          final emotion = EmotionTagger.tag(safe);
-          _memory.addTurn(userInput, safe);
-
-          stopwatch.stop();
-          AppLogger.info(
-            LogCategory.lifecycle,
-            '[AI] ✅ USING: Gemini (${ApiConfig.geminiModel}) — ${stopwatch.elapsedMilliseconds}ms',
-          );
-          AppLogger.info(
-            LogCategory.lifecycle,
-            '[AI] Response: "${safe.length > 80 ? '${safe.substring(0, 80)}...' : safe}"',
-          );
-
-          return AiResponse(text: safe, emotion: emotion, source: 'gemini');
         }
       }
     } on TimeoutException {
@@ -261,6 +303,23 @@ class AiBrainService {
   }
 
   bool _looksLikeSystemQuery(String rawText, String normalized) {
+    // Only treat pure 1-2 word greetings/thanks as instant system replies;
+    // longer messages like "Hello, I have acidity..." must go to the AI brain.
+    final words = rawText.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.length <= 2) {
+      const standaloneGreetings = {
+        'namaste',
+        'namaskar',
+        'hello',
+        'hi',
+        'hey',
+        'shukriya',
+        'dhanyawad',
+        'thanks',
+      };
+      if (words.any(standaloneGreetings.contains)) return true;
+    }
+
     const systemKeywords = {
       'health score',
       'health status',
@@ -277,12 +336,6 @@ class AiBrainService {
       'system status',
       'chal raha',
       'console',
-      'active',
-      'namaste',
-      'namaskar',
-      'hello',
-      'shukriya',
-      'dhanyawad',
     };
 
     for (final keyword in systemKeywords) {
@@ -315,7 +368,110 @@ class AiBrainService {
   }
 
   // ══════════════════════════════════════════════════════
-  //  AZURE OPENAI (PRIMARY AI)
+  //  FREEMODEL (PRIMARY AI)
+  // ══════════════════════════════════════════════════════
+
+  /// Call the FreeModel OpenAI-compatible chat endpoint.
+  ///
+  /// Uses exactly ONE model ([ApiConfig.freeModelModel]) — never a different
+  /// provider — so the shared 1M/month quota stays predictable.
+  ///
+  /// Token savings applied here:
+  ///   • pre-flight check against [FreeModelBudget],
+  ///   • only the last few history turns, one-lined and clipped,
+  ///   • [ApiConfig.freeModelMaxOutputTokens] cap on generated tokens.
+  ///
+  /// Persistent HTTP client to reuse TLS connections across turns.
+  static final http.Client _httpClient = http.Client();
+
+  /// Cached user medications so `_buildContext` doesn't hit the network every turn.
+  static List<String>? _cachedUserMeds;
+  static DateTime? _cachedUserMedsAt;
+
+  /// Cached vitals string so `_buildContext` doesn't re-query 5 health metrics every turn.
+  static String? _cachedVitals;
+  static DateTime? _cachedVitalsAt;
+
+  /// Returns null on budget exhaustion or failure so the caller drops to
+  /// direct Gemini (separate quota).
+  Future<String?> _callFreeModel(
+    String rawInput,
+    DetectedLanguage language,
+  ) async {
+    if (!await FreeModelBudget.instance.canSpend()) return null;
+
+    // Run context & medicine dataset lookup in parallel to save 1-2s per turn.
+    final results = await Future.wait<String>([
+      _buildContext(language),
+      _lookupDatasetMedicines(rawInput),
+    ]);
+    final context = results[0];
+    final medContext = results[1];
+    final history = _memory.getFormattedHistory(
+      limitTurns: ApiConfig.freeModelHistoryTurns,
+      maxLineChars: ApiConfig.freeModelHistoryLineChars,
+    );
+
+    final langRule = language == DetectedLanguage.english
+        ? '[REPLY_LANG] User spoke in ENGLISH. Reply ONLY in clear English (zero Hindi words).'
+        : '[REPLY_LANG] User spoke in HINGLISH/HINDI. Reply in natural Hindi using Devanagari script (keep medicine names in English).';
+
+    final userMessage = StringBuffer();
+    if (context.isNotEmpty) userMessage.write('[CONTEXT] $context\n');
+    if (medContext.isNotEmpty) userMessage.write('[DATASET_MEDICINES] $medContext\n');
+    if (history.isNotEmpty) userMessage.write('[HISTORY]\n$history\n');
+    userMessage.write('$langRule\n');
+    userMessage.write(_sanitizeInput(rawInput));
+
+    try {
+      final response = await _httpClient
+          .post(
+            Uri.parse(ApiConfig.freeModelEndpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ${ApiConfig.freeModelApiKey}',
+            },
+            body: jsonEncode({
+              'model': ApiConfig.freeModelModel,
+              'messages': [
+                {'role': 'system', 'content': _buildSystemPrompt(language)},
+                {'role': 'user', 'content': userMessage.toString()},
+              ],
+              'temperature': 0.4,
+              'max_tokens': ApiConfig.freeModelMaxOutputTokens,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          LogCategory.lifecycle,
+          '[AI] FreeModel HTTP ${response.statusCode}: '
+          '${response.body.length > 200 ? response.body.substring(0, 200) : response.body}',
+        );
+        return null;
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final usage = json['usage'] as Map<String, dynamic>?;
+      await FreeModelBudget.instance.record(
+        (usage?['total_tokens'] as num?)?.toInt() ?? 0,
+      );
+
+      final choices = json['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) return null;
+
+      final message = choices[0]['message'] as Map<String, dynamic>?;
+      final text = (message?['content'] as String?)?.trim();
+      if (text != null && text.isNotEmpty) return text;
+    } catch (e) {
+      AppLogger.warn(LogCategory.lifecycle, '[AI] FreeModel error: $e');
+    }
+    return null;
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  AZURE OPENAI (LEGACY FALLBACK)
   // ══════════════════════════════════════════════════════
 
   /// Call Azure OpenAI chat completions endpoint.
@@ -323,13 +479,24 @@ class AiBrainService {
     String rawInput,
     DetectedLanguage language,
   ) async {
-    final context = await _buildContext(language);
+    final results = await Future.wait<String>([
+      _buildContext(language),
+      _lookupDatasetMedicines(rawInput),
+    ]);
+    final context = results[0];
+    final medContext = results[1];
     final history = _memory.getFormattedHistory();
 
     // Build user message with context
+    final langRule = language == DetectedLanguage.english
+        ? '[REPLY_LANG] User spoke in ENGLISH. Reply ONLY in clear English (zero Hindi words).'
+        : '[REPLY_LANG] User spoke in HINGLISH/HINDI. Reply in natural Hindi using Devanagari script (keep medicine names in English).';
+
     final userMessage = StringBuffer();
     if (context.isNotEmpty) userMessage.write('[CONTEXT] $context\n');
+    if (medContext.isNotEmpty) userMessage.write('[DATASET_MEDICINES] $medContext\n');
     if (history.isNotEmpty) userMessage.write('[HISTORY]\n$history\n');
+    userMessage.write('$langRule\n');
     userMessage.write(_sanitizeInput(rawInput));
 
     // Azure OpenAI chat completions format
@@ -337,7 +504,7 @@ class AiBrainService {
 
     final requestBody = jsonEncode({
       'messages': [
-        {'role': 'system', 'content': _systemPrompt},
+        {'role': 'system', 'content': _buildSystemPrompt(language)},
         {'role': 'user', 'content': userMessage.toString()},
       ],
       'temperature': 0.6,
@@ -391,17 +558,24 @@ class AiBrainService {
     DetectedLanguage language,
   ) async {
     final context = await _buildContext(language);
+    final medContext = await _lookupDatasetMedicines(rawInput);
     final history = _memory.getFormattedHistory();
+
+    final langRule = language == DetectedLanguage.english
+        ? '[REPLY_LANG] User spoke in ENGLISH. Reply ONLY in clear English (zero Hindi words).'
+        : '[REPLY_LANG] User spoke in HINGLISH/HINDI. Reply in natural Hindi using Devanagari script (keep medicine names in English).';
 
     final userMessage = StringBuffer();
     if (context.isNotEmpty) userMessage.writeln('[CONTEXT] $context');
+    if (medContext.isNotEmpty) userMessage.writeln('[DATASET_MEDICINES] $medContext');
     if (history.isNotEmpty) userMessage.writeln('[HISTORY]\n$history');
+    userMessage.writeln(langRule);
     userMessage.writeln(_sanitizeInput(rawInput));
 
     final requestBody = jsonEncode({
       'systemInstruction': {
         'parts': [
-          {'text': _systemPrompt}
+          {'text': _buildSystemPrompt(language)}
         ]
       },
       'contents': [
@@ -487,19 +661,355 @@ class AiBrainService {
     return clean.trim();
   }
 
-  /// Limit AI response to N sentences max.
+  /// Convert any accidental bullet points or numbered lists into one smooth,
+  /// natural spoken paragraph.
+  String _toNaturalParagraph(String text) {
+    return text
+        .replaceAll(RegExp(r'^\s*(?:[-*•]+|\d+[.)])\s*', multiLine: true), '')
+        .replaceAll(RegExp(r'[*_`#]'), '')
+        .replaceAll(RegExp(r'\s*\n+\s*'), ' ')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+  }
+
+  /// Limit AI response to N complete sentences max.
   String _limitSentences(String text, int maxSentences) {
-    final sentences = text.split(RegExp(r'(?<=[.!?।])\s+'));
-    if (sentences.length <= maxSentences) return text;
-    return sentences.take(maxSentences).join(' ');
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final sentences = trimmed.split(RegExp(r'(?<=[.!?।])\s+'));
+    final capped = sentences.length <= maxSentences
+        ? trimmed
+        : sentences.take(maxSentences).join(' ');
+    // Ensure we never end on a half-cut sentence if the LLM hit a token cap
+    if (!RegExp(r'[.!?।]$').hasMatch(capped)) {
+      final lastEnd = capped.lastIndexOf(RegExp(r'[.!?।]'));
+      if (lastEnd > 0) {
+        return capped.substring(0, lastEnd + 1).trim();
+      }
+    }
+    return capped;
+  }
+
+  /// Guarantee Veda ends with a caring return question so the conversation
+  /// continues naturally until the user wants to end.
+  String _ensureReturnQuestion(
+    String reply,
+    String userInput,
+    DetectedLanguage language,
+  ) {
+    final trimmed = reply.trim();
+    if (trimmed.isEmpty || ActionHandler.isActionResponse(trimmed)) {
+      return trimmed;
+    }
+    if (trimmed.contains('?')) return trimmed;
+
+    final lowerIn = userInput.toLowerCase();
+    const goodbyeWords = ['bye', 'goodbye', 'good night', 'shukriya', 'dhanyawad', 'thank you', 'thanks'];
+    if (goodbyeWords.any((w) => lowerIn.contains(w))) {
+      return trimmed;
+    }
+
+    final followUp = language == DetectedLanguage.english
+        ? 'How long have you been feeling this way, and are you having any other symptoms?'
+        : 'यह समस्या आपको कब से है और क्या कोई और तकलीफ़ भी महसूस हो रही है?';
+    return '$trimmed $followUp';
   }
 
   // ══════════════════════════════════════════════════════
   //  CONTEXT BUILDER
   // ══════════════════════════════════════════════════════
 
+  /// Extract a medicine name if the user mentioned one (with STT phonetic fixes
+  /// like "pandi" -> "pan-d", "next term" -> "naxdom").
+  /// Returns `(query, fromPhoneticMap)`.
+  ({String query, bool trusted})? _extractMedicineQuery(String lower) {
+    // 1. Common STT phonetic corrections for popular Indian medicines
+    const phoneticMap = {
+      'pandi': 'pan-d',
+      'pandy': 'pan-d',
+      'pan di': 'pan-d',
+      'pandee': 'pan-d',
+      'pandey': 'pan-d',
+      'pan d': 'pan-d',
+      'pan-d': 'pan-d',
+      'pan 40': 'pan 40',
+      'naxdom': 'naxdom',
+      'nax dome': 'naxdom',
+      'next dome': 'naxdom',
+      'next term': 'naxdom',
+      'nexterm': 'naxdom',
+      'next turn': 'naxdom',
+      'nextdom': 'naxdom',
+      'nekdom': 'naxdom',
+      'neck dom': 'naxdom',
+      'nax term': 'naxdom',
+      'nax turn': 'naxdom',
+      'maxdom': 'naxdom',
+      'max dome': 'naxdom',
+      'naksdom': 'naxdom',
+      'naxdum': 'naxdom',
+      'naxdam': 'naxdom',
+      'naxtom': 'naxdom',
+      'dolo': 'dolo',
+      'dholo': 'dolo',
+      'do lo': 'dolo',
+      'crocin': 'crocin',
+      'crosin': 'crocin',
+      'combiflam': 'combiflam',
+      'combiflame': 'combiflam',
+      'paracetamol': 'paracetamol',
+      'cetirizine': 'cetirizine',
+      'allegra': 'allegra',
+      'azithral': 'azithral',
+      'augmentin': 'augmentin',
+      'pantocid': 'pantocid',
+      'panto sid': 'pantocid',
+      'pantoseed': 'pantocid',
+      'pantoprazole': 'pantoprazole',
+      'rantac': 'rantac',
+      'ran tac': 'rantac',
+      'ran tag': 'rantac',
+      'digene': 'digene',
+      'di gene': 'digene',
+      'dygene': 'digene',
+      'disprin': 'disprin',
+      'saridon': 'saridon',
+      'calpol': 'calpol',
+      'sinarest': 'sinarest',
+      'cheston': 'cheston',
+      'montair': 'montair',
+      'ecosprin': 'ecosprin',
+      'metformin': 'metformin',
+      'telma': 'telma',
+    };
+    for (final entry in phoneticMap.entries) {
+      if (lower.contains(entry.key)) {
+        return (query: entry.value, trusted: true);
+      }
+    }
+
+    const nonMedicineWords = {
+      'term', 'turn', 'time', 'times', 'day', 'days', 'week', 'weeks',
+      'month', 'months', 'year', 'years', 'rupees', 'rs', 'inr', 'about',
+      'after', 'before', 'with', 'for', 'the', 'some', 'this', 'that',
+      'any', 'koi', 'kya', 'yah', 'yeh', 'kaun', 'konsi', 'medicine',
+      'tablet', 'capsule', 'syrup', 'dawai', 'goli', 'wrong', 'galat',
+      'only', 'just', 'around', 'nearly', 'maybe', 'almost',
+    };
+
+    // 2. "<name> <dosage>" (e.g. "naxdom 250", "dolo 650")
+    final doseMatch = RegExp(
+      r'\b([a-z][a-z0-9-]{3,20})\s+(?:250|500|650|1000|40|20|10|5)\b',
+    ).firstMatch(lower);
+    if (doseMatch != null) {
+      final candidate = doseMatch.group(1)!;
+      if (!nonMedicineWords.contains(candidate)) {
+        return (query: candidate, trusted: false);
+      }
+    }
+
+    // 3. "(ate|took|had|kha li|le li|liya|khaya) <name>"
+    final verbMatch = RegExp(
+      r'\b(?:ate|took|had|taken|consumed|kha li|le li|liya|khaya)\s+([a-z][a-z0-9-]{3,20})\b',
+    ).firstMatch(lower);
+    if (verbMatch != null) {
+      final candidate = verbMatch.group(1)!;
+      if (!nonMedicineWords.contains(candidate)) {
+        return (query: candidate, trusted: false);
+      }
+    }
+
+    // 4. Generic "<name> tablet/capsule/syrup/medicine/dawai/goli" pattern
+    final medMatch = RegExp(
+      r'\b([a-z][a-z0-9-]{3,20})\s+(?:tablet|capsule|syrup|medicine|dawai|goli|tab|cap)\b',
+    ).firstMatch(lower);
+    if (medMatch != null) {
+      final candidate = medMatch.group(1)!;
+      if (!nonMedicineWords.contains(candidate)) {
+        return (query: candidate, trusted: false);
+      }
+    }
+    return null;
+  }
+
+  /// Map symptoms in [lower] to a primary Indian Medicines Dataset search term.
+  String? _symptomQuery(String lower) {
+    if (lower.contains('vertigo') ||
+        lower.contains('chakkar') ||
+        lower.contains('dizz')) {
+      return 'betahistine';
+    } else if (lower.contains('running nose') ||
+        lower.contains('runny nose') ||
+        lower.contains('cold') ||
+        lower.contains('sardi') ||
+        lower.contains('zukam') ||
+        lower.contains('jukam') ||
+        lower.contains('sneez') ||
+        lower.contains('allergy') ||
+        lower.contains('जुकाम') ||
+        lower.contains('सर्दी') ||
+        lower.contains('नाक')) {
+      return 'cetirizine';
+    } else if (lower.contains('fever') ||
+        lower.contains('bukhar') ||
+        lower.contains('headache') ||
+        lower.contains('sar dard') ||
+        lower.contains('sir dard') ||
+        lower.contains('body ache') ||
+        lower.contains('बुखार') ||
+        lower.contains('सिर दर्द')) {
+      return 'paracetamol';
+    } else if (lower.contains('cough') ||
+        lower.contains('khansi') ||
+        lower.contains('sore throat') ||
+        lower.contains('gala') ||
+        lower.contains('खांसी') ||
+        lower.contains('गले')) {
+      return 'ambroxol';
+    } else if (lower.contains('acidity') ||
+        lower.contains('gas') ||
+        lower.contains('heartburn') ||
+        lower.contains('stomach') ||
+        lower.contains('pet dard') ||
+        lower.contains('पेट') ||
+        lower.contains('एसिडिटी')) {
+      return 'pantoprazole';
+    } else if (lower.contains('loose motion') ||
+        lower.contains('diarrhea') ||
+        lower.contains('dehydration') ||
+        lower.contains('दस्त')) {
+      return 'ors';
+    } else if (lower.contains('vomit') ||
+        lower.contains('nausea') ||
+        lower.contains('ulti') ||
+        lower.contains('उल्टी')) {
+      return 'ondansetron';
+    } else if (lower.contains('pain') ||
+        lower.contains('dard') ||
+        lower.contains('ache') ||
+        lower.contains('sujan') ||
+        lower.contains('swelling') ||
+        lower.contains('joint') ||
+        lower.contains('दर्द')) {
+      return 'ibuprofen';
+    } else if (lower.contains('itch') ||
+        lower.contains('khujli') ||
+        lower.contains('rash') ||
+        lower.contains('खुजली')) {
+      return 'cetirizine';
+    } else if (lower.contains('blood pressure') ||
+        lower.contains('high bp') ||
+        lower.contains('hypertension')) {
+      return 'amlodipine';
+    } else if (lower.contains('diabetes') ||
+        lower.contains('high sugar') ||
+        lower.contains('blood sugar')) {
+      return 'metformin';
+    } else if (lower.contains('constipat') ||
+        lower.contains('kabz') ||
+        lower.contains('कब्ज')) {
+      return 'lactulose';
+    } else if (lower.contains('weakness') ||
+        lower.contains('kamzori') ||
+        lower.contains('tired') ||
+        lower.contains('कमजोरी')) {
+      return 'multivitamin';
+    }
+    return null;
+  }
+
+  /// Look up real Indian medicines from the backend dataset (`A_Z_medicines_dataset_of_India.csv`)
+  /// for BOTH user-named medicines and current symptoms in parallel.
+  Future<String> _lookupDatasetMedicines(String rawInput) async {
+    final lower = rawInput.toLowerCase();
+
+    // Red-flag symptoms (e.g. chest pain, breathing trouble, fainting) must NOT
+    // receive OTC painkiller suggestions — advise immediate medical care.
+    if (lower.contains('chest pain') ||
+        lower.contains('seene mein dard') ||
+        lower.contains('chest') ||
+        lower.contains('breath') ||
+        lower.contains('saans') ||
+        lower.contains('faint') ||
+        lower.contains('behosh')) {
+      return 'URGENT RED-FLAG SYMPTOM: Do NOT suggest OTC painkillers. '
+          'Comfort the user, address all symptoms they mentioned (e.g. chest pain and vertigo together), '
+          'tell them to sit/lie down safely right now, and strongly advise immediate emergency medical treatment (hospital or 112).';
+    }
+
+    final namedMed = _extractMedicineQuery(lower);
+    final symptom = _symptomQuery(lower);
+    if (namedMed == null && symptom == null) return '';
+
+    final futures = <Future<List<dynamic>>>[];
+    if (namedMed != null) {
+      futures.add(
+        ApiService()
+            .searchMedicines(namedMed.query)
+            .timeout(const Duration(milliseconds: 1200))
+            .then<List<dynamic>>((v) => v)
+            .catchError((_) => <dynamic>[]),
+      );
+    }
+    if (symptom != null) {
+      futures.add(
+        ApiService()
+            .searchMedicines(symptom)
+            .timeout(const Duration(milliseconds: 1200))
+            .then<List<dynamic>>((v) => v)
+            .catchError((_) => <dynamic>[]),
+      );
+    }
+
+    final results = await Future.wait(futures);
+    var idx = 0;
+    final parts = <String>[];
+
+    String formatMeds(List<dynamic> meds, int count) => meds.take(count).map((m) {
+      final priceStr = m.price != null ? ', ₹${m.price!.toStringAsFixed(0)} INR' : '';
+      final compStr = m.composition != null && m.composition!.isNotEmpty ? ' (${m.composition})' : '';
+      return '${m.name}$compStr$priceStr';
+    }).join('; ');
+
+    if (namedMed != null) {
+      var meds = results[idx++];
+      // If extracted via regex (not phoneticMap), ensure the returned medicine
+      // name actually matches the extracted word (avoids false positives like "term" -> "Termin").
+      if (!namedMed.trusted) {
+        final q = namedMed.query.toLowerCase();
+        meds = meds
+            .where((m) => (m.name as String).toLowerCase().startsWith(q))
+            .toList();
+      }
+      if (meds.isNotEmpty) {
+        parts.add(
+          'User mentioned medicine "${namedMed.query}". Indian Medicines Dataset match: ${formatMeds(meds, 2)}. '
+          'Explain clearly what this medicine is actually for, whether it fits their current problem or is wrong for it, and advise verifying with a doctor.',
+        );
+      }
+    }
+
+    if (symptom != null) {
+      final meds = results[idx++];
+      if (meds.isNotEmpty) {
+        parts.add(
+          'Indian Medicines Dataset options for "$symptom" (all prices in Indian Rupees ₹): ${formatMeds(meds, 2)}. '
+          'Suggest 1 relevant option with its Indian Rupee price if helpful, and advise consulting a doctor to verify before taking.',
+        );
+      }
+    }
+
+    return parts.join(' ');
+  }
+
   Future<String> _buildContext(DetectedLanguage language) async {
     final parts = <String>[];
+
+    parts.add(
+      language == DetectedLanguage.english
+          ? 'Reply strictly in clear English only (no Hindi words).'
+          : 'Reply in natural Hindi written in Devanagari script (keep common medical terms like Blood Pressure, Sugar, Doctor in English).',
+    );
 
     // Time/date
     final now = DateTime.now();
@@ -562,37 +1072,58 @@ class AiBrainService {
       'Modules: ${SystemStatusManager.instance.activeModuleCount}/8 active',
     );
 
-    // Active Medications from Database
+    // Active Medications from Database (cached for 2 min to avoid per-turn latency)
     try {
-      final userMeds = await ApiService().getUserMedications().timeout(const Duration(seconds: 2));
-      if (userMeds.isNotEmpty) {
-        final medStrings = userMeds.map((m) {
+      final now = DateTime.now();
+      if (_cachedUserMeds == null ||
+          _cachedUserMedsAt == null ||
+          now.difference(_cachedUserMedsAt!).inMinutes >= 2) {
+        final userMeds = await ApiService().getUserMedications().timeout(const Duration(seconds: 2));
+        _cachedUserMeds = userMeds.map((m) {
           final dose = m.dosageValue != null ? '${m.dosageValue}${m.dosageUnit ?? ""}' : '';
           return '${m.medicine.name} ($dose)'.trim();
-        });
-        parts.add('Active Meds: ${medStrings.join(', ')}');
+        }).toList();
+        _cachedUserMedsAt = now;
+      }
+      if (_cachedUserMeds != null && _cachedUserMeds!.isNotEmpty) {
+        parts.add('Active Meds: ${_cachedUserMeds!.join(', ')}');
       }
     } catch (_) {
       // Ignore network errors or timeouts during context building
     }
 
-    // Latest Vitals from HealthService
+    // Latest Vitals from HealthService (parallelized + cached for 60s)
     try {
-      final healthService = HealthService();
-      final vParts = <String>[];
-      final steps = await healthService.getStepsToday();
-      final sleep = await healthService.estimateSleep();
-      final spo2 = await healthService.getSpO2();
-      final bp = await healthService.getBloodPressure();
-      final temp = await healthService.getTemperature();
-      
-      if (steps > 0) vParts.add('Steps:$steps');
-      if (spo2 != null) vParts.add('SpO2:${spo2.toInt()}%');
-      if (sleep != null) vParts.add('Sleep:${sleep.toStringAsFixed(1)} hrs');
-      if (temp != null) vParts.add('Temp:${temp.toStringAsFixed(1)}°F');
-      if (bp != null) vParts.add('BP Systolic:${bp.toInt()}');
+      final now = DateTime.now();
+      if (_cachedVitals == null ||
+          _cachedVitalsAt == null ||
+          now.difference(_cachedVitalsAt!).inSeconds >= 60) {
+        final healthService = HealthService();
+        final vResults = await Future.wait<dynamic>([
+          healthService.getStepsToday().catchError((_) => 0),
+          healthService.estimateSleep().catchError((_) => null),
+          healthService.getSpO2().catchError((_) => null),
+          healthService.getBloodPressure().catchError((_) => null),
+          healthService.getTemperature().catchError((_) => null),
+        ]);
+        final steps = vResults[0] as int;
+        final sleep = vResults[1] as double?;
+        final spo2 = vResults[2] as double?;
+        final bp = vResults[3] as double?;
+        final temp = vResults[4] as double?;
 
-      if (vParts.isNotEmpty) parts.add('Vitals: ${vParts.join(', ')}');
+        final vParts = <String>[];
+        if (steps > 0) vParts.add('Steps:$steps');
+        if (spo2 != null) vParts.add('SpO2:${spo2.toInt()}%');
+        if (sleep != null) vParts.add('Sleep:${sleep.toStringAsFixed(1)} hrs');
+        if (temp != null) vParts.add('Temp:${temp.toStringAsFixed(1)}°F');
+        if (bp != null) vParts.add('BP Systolic:${bp.toInt()}');
+        _cachedVitals = vParts.isNotEmpty ? 'Vitals: ${vParts.join(', ')}' : '';
+        _cachedVitalsAt = now;
+      }
+      if (_cachedVitals != null && _cachedVitals!.isNotEmpty) {
+        parts.add(_cachedVitals!);
+      }
     } catch (_) {}
 
 

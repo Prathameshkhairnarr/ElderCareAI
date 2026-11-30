@@ -14,6 +14,13 @@ class SpeechService {
 
   bool _isInitializing = false;
 
+  // Per-session state so partial words are never lost if Android fires
+  // `done` without `finalResult: true`.
+  String _lastPartial = '';
+  bool _resultDelivered = false;
+  void Function(String text)? _activeOnResult;
+  void Function()? _activeOnTimeout;
+
   /// Initialize speech engine. Returns true if mic is available & permitted.
   Future<bool> initialize() async {
     if (_isInitializing) return _isAvailable;
@@ -27,11 +34,15 @@ class SpeechService {
             '[VOICE] STT error: ${error.errorMsg}',
           );
           _isListening = false;
+          _flushPendingPartialOnEnd();
         },
         onStatus: (status) {
           AppLogger.info(LogCategory.lifecycle, '[VOICE] STT status: $status');
           if (status == 'notListening' || status == 'done') {
             _isListening = false;
+            if (status == 'done') {
+              _flushPendingPartialOnEnd();
+            }
           }
         },
       );
@@ -49,17 +60,37 @@ class SpeechService {
     }
   }
 
+  void _flushPendingPartialOnEnd() {
+    if (_resultDelivered) return;
+    _resultDelivered = true;
+    final partial = _lastPartial.trim();
+    final onResult = _activeOnResult;
+    final onTimeout = _activeOnTimeout;
+    _lastPartial = '';
+    _activeOnResult = null;
+    _activeOnTimeout = null;
+
+    if (partial.isNotEmpty && onResult != null) {
+      AppLogger.info(
+        LogCategory.lifecycle,
+        '[VOICE] STT recovering partial transcript: "$partial"',
+      );
+      onResult(partial);
+    } else {
+      onTimeout?.call();
+    }
+  }
+
   /// Start listening with elder-friendly timings.
   /// Calls [onResult] with final recognized text,
   /// [onPartial] with interim results, and [onTimeout] on speech timeout.
-  /// [localeId] defaults to 'hi_IN' for Hindi-first listening.
   Future<void> startListening({
     required void Function(String text) onResult,
     void Function(String partial)? onPartial,
     void Function()? onTimeout,
     String localeId = 'hi_IN',
     Duration listenFor = const Duration(seconds: 40),
-    Duration pauseFor = const Duration(seconds: 8),
+    Duration pauseFor = const Duration(milliseconds: 3500),
   }) async {
     if (_isListening) return; // prevent double-listen
 
@@ -75,10 +106,13 @@ class SpeechService {
       }
     }
 
-    // ── Pre-listening warm-up buffer (500ms) ──
-    // Lets the mic hardware stabilize before STT starts counting timeout
-    await Future.delayed(const Duration(milliseconds: 500));
+    // ── Pre-listening warm-up buffer (150ms) ──
+    await Future.delayed(const Duration(milliseconds: 150));
 
+    _lastPartial = '';
+    _resultDelivered = false;
+    _activeOnResult = onResult;
+    _activeOnTimeout = onTimeout;
     _isListening = true;
 
     AppLogger.info(
@@ -89,17 +123,25 @@ class SpeechService {
     try {
       await _speech.listen(
         onResult: (SpeechRecognitionResult result) {
+          final words = result.recognizedWords.trim();
+          if (words.isNotEmpty) {
+            _lastPartial = words;
+          }
           if (result.finalResult) {
             _isListening = false;
-            final text = result.recognizedWords.trim();
+            if (_resultDelivered) return;
+            _resultDelivered = true;
+            _activeOnResult = null;
+            _activeOnTimeout = null;
+            final text = words.isNotEmpty ? words : _lastPartial.trim();
+            _lastPartial = '';
             if (text.isNotEmpty) {
               onResult(text);
             } else {
-              // Empty final result = timeout equivalent
               onTimeout?.call();
             }
-          } else {
-            onPartial?.call(result.recognizedWords);
+          } else if (words.isNotEmpty) {
+            onPartial?.call(words);
           }
         },
         listenFor: listenFor,
@@ -131,6 +173,10 @@ class SpeechService {
 
   /// Cancel without processing.
   Future<void> cancel() async {
+    _resultDelivered = true;
+    _lastPartial = '';
+    _activeOnResult = null;
+    _activeOnTimeout = null;
     try {
       await _speech.cancel();
     } catch (_) {}

@@ -77,6 +77,11 @@ class AuthService {
 
   String? _token;
   UserProfile? _currentUser;
+  bool _handlingExpiry = false;
+
+  /// Optional callback registered by the app shell to redirect to LoginScreen
+  /// when a 401 cannot be refreshed.
+  static void Function()? onSessionExpired;
 
   UserProfile? get currentUser => _currentUser;
   String? get token => _token;
@@ -255,6 +260,19 @@ class AuthService {
     }
     // If refresh fails, don't force logout immediately, just return false
     return false;
+  }
+
+  /// Called when an authenticated API call gets 401 and refresh fails.
+  /// Clears the expired token and triggers [onSessionExpired] once.
+  Future<void> handleSessionExpired() async {
+    if (_handlingExpiry || _token == null) return;
+    _handlingExpiry = true;
+    try {
+      await logout();
+      onSessionExpired?.call();
+    } finally {
+      _handlingExpiry = false;
+    }
   }
 
   // ── Reset PIN ────────────────────────────────────────

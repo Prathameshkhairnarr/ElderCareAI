@@ -4,14 +4,22 @@ Auth router: register + login. (Production Hardened)
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Header, status
 from fastapi.security import OAuth2PasswordRequestForm
+from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from database.engine import get_db
 from database.models import User
 from schemas.schemas import RegisterRequest, TokenResponse, UserOut, ChangePinRequest, ProfilePhotoRequest
-from services.auth_service import hash_password, verify_password, create_access_token, get_current_user
+from services.auth_service import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    SECRET_KEY,
+    ALGORITHM,
+)
 from utils.phone_utils import normalize_phone
 
 logger = logging.getLogger("eldercare")
@@ -164,3 +172,47 @@ def reset_pin(
     logger.info(f"PIN reset executed for phone {normalized_phone}")
 
     return {"status": "success", "message": "PIN reset successfully. You can now login with your new PIN."}
+
+
+@router.post("/refresh")
+def refresh_token(
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db),
+):
+    """Issue a fresh access token if the current token is valid or expired within 7 days."""
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    token = authorization[7:].strip()
+    try:
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    exp = payload.get("exp")
+    if exp is not None:
+        now_ts = datetime.now(timezone.utc).timestamp()
+        # Allow refresh up to 7 days after expiration
+        if now_ts - float(exp) > 7 * 24 * 3600:
+            raise HTTPException(status_code=401, detail="Session expired. Please login again.")
+
+    raw_user_id = payload.get("sub")
+    try:
+        user_id = int(raw_user_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid token payload")
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=401, detail="User not found or inactive")
+
+    new_token = create_access_token({"sub": str(user.id), "role": user.role})
+    return {
+        "status": "success",
+        "access_token": new_token,
+        "token_type": "bearer",
+    }

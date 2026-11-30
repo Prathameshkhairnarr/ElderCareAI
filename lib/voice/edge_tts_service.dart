@@ -58,8 +58,8 @@ class EdgeTtsService {
   Future<Uint8List> synthesize(
     String text, {
     String? voiceName,
-    String rate = '-8%',
-    String pitch = '+2Hz',
+    String rate = '+0%',
+    String pitch = '-2Hz',
     String volume = '+0%',
   }) async {
     if (text.trim().isEmpty) {

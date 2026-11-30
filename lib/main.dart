@@ -118,6 +118,16 @@ void main() {
       unawaited(_runAsyncInitializations());
 
       final auth = AuthService();
+      AuthService.onSessionExpired = () {
+        final nav = ElderCareApp.navigatorKey.currentState;
+        if (nav != null) {
+          nav.pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const LoginScreen()),
+            (route) => false,
+          );
+        }
+      };
+
       Widget homeWidget = const LoginScreen();
       if (auth.isLoggedIn && auth.currentUser != null) {
         if (auth.currentUser!.role == UserRole.guardian) {
@@ -178,6 +188,9 @@ Future<void> _initNonCriticalServices() async {
 
 
 class ElderCareApp extends StatelessWidget {
+  static final GlobalKey<NavigatorState> navigatorKey =
+      GlobalKey<NavigatorState>();
+
   final Widget homeWidget;
   const ElderCareApp({super.key, required this.homeWidget});
 
@@ -187,6 +200,7 @@ class ElderCareApp extends StatelessWidget {
       animation: SettingsService(),
       builder: (context, child) {
         return MaterialApp(
+          navigatorKey: navigatorKey,
           title: 'ElderSaathi',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,

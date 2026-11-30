@@ -135,7 +135,10 @@
     <!-- Health Connect permissions -->
     <uses-permission android:name="android.permission.health.READ_STEPS"/>
     <uses-permission android:name="android.permission.health.READ_HEART_RATE"/>
-    <uses-permission android:name="android.permission.health.READ_BLOOD_OXYGEN" tools:ignore="PermissionImpliesUnsupportedHardware"/>
+    <!-- Correct Health Connect permission name (was READ_BLOOD_OXYGEN, which
+         Android does not recognise and silently drops, causing non-stop
+         "Caller requires READ_OXYGEN_SATURATION" SecurityExceptions). -->
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" tools:ignore="PermissionImpliesUnsupportedHardware"/>
     <uses-permission android:name="android.permission.health.READ_BLOOD_PRESSURE"/>
     <uses-permission android:name="android.permission.health.READ_SLEEP"/>
     <uses-permission android:name="android.permission.health.READ_BODY_TEMPERATURE"/>

@@ -1716,8 +1716,10 @@ flutter build appbundle --release
 ### 26.3 Environment Variables Required
 
 ```env
-GEMINI_API_KEY=           # Google Gemini AI
-AZURE_OPENAI_KEY=         # Azure OpenAI / GitHub Models
+FREEMODEL_API_KEY=        # FreeModel — PRIMARY AI brain (fm_... key)
+FREEMODEL_MODEL=          # ONE brain model only, default: gemini-3.7-flash
+GEMINI_API_KEY=           # Google Gemini AI (fallback, separate Google quota)
+AZURE_OPENAI_KEY=         # Azure OpenAI / GitHub Models (legacy last-resort)
 VISION_GITHUB_TOKEN=      # GitHub Models Vision
 AZURE_SPEECH_KEY=         # Azure Speech (deprecated)
 AZURE_OPENAI_RESOURCE=    # Azure resource name
@@ -1727,6 +1729,26 @@ AZURE_REGION=             # Azure region
 ELEVENLABS_API_KEY=       # ElevenLabs TTS
 GOOGLE_TTS_API_KEY=       # Google Cloud TTS
 ```
+
+### 26.4 FreeModel quota policy (1M tokens / month)
+
+The app uses **exactly one** FreeModel model (`FREEMODEL_MODEL`) and never
+rotates across providers, so dashboard usage stays predictable.
+
+| Protection | Value / behaviour |
+|---|---|
+| Brain model | `gemini-3.7-flash` only — no model fallbacks |
+| Reply cap | `max_tokens = 280` (child brain 120) — answers are spoken aloud |
+| History sent | last 3 turns, each clipped to 160 chars |
+| FreeModel's own overhead | ~1.0–1.2K tokens per request (platform prompt) |
+| Monthly soft limit | 850,000 tokens (`ApiConfig.freeModelMonthlySoftLimit`) |
+| Guard behaviour | on limit → FreeModel is skipped, request goes to Gemini |
+| Persistence | `FreeModelBudget` stores month + token count in SharedPreferences |
+| Reset | automatic on month change (`YYYY-MM` key) |
+
+Typical chat turn ≈ 1.8–2.4K total tokens → about **350–450 turns/month**
+inside the soft limit. Simple intents (greetings, app commands, SOS) are
+answered locally and never touch the quota.
 
 ---
 

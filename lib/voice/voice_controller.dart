@@ -34,13 +34,18 @@ class VoiceController extends ChangeNotifier {
   String _response = '';
   String _errorMessage = '';
   bool _initialized = false;
+  bool _disposed = false;
   bool _busy = false; // guard against rapid taps
   bool _processingInProgress =
       false; // guard against duplicate transcript processing
 
+  /// Monotonic counter incremented whenever the user stops/ends/resets voice.
+  /// Any in-flight AI or TTS work checks this epoch and aborts if stale.
+  int _turnEpoch = 0;
+
   // ── Continuous conversation mode ──
   bool _isConversationActive = false;
-  static const _relistenDelay = Duration(milliseconds: 600);
+  static const _relistenDelay = Duration(milliseconds: 300);
 
   // ── Stop keywords — user says these to stop Veda mid-speech ──
   static const _stopKeywords = [
@@ -54,8 +59,9 @@ class VoiceController extends ChangeNotifier {
 
   // ── Wake word phrases to strip from input ──
   static const _wakeWordPrefixes = [
-    'hey veda', 'hello veda', 'hi veda', 'ok veda',
-    'veda ji', 'veda sahab', 'veda',
+    'hey veda', 'hello veda', 'wassup veda', 'whats up veda',
+    'what\'s up veda', 'yo veda', 'hey wada', 'hey vada',
+    'hello wada', 'hello vada', 'yo wada', 'yo vada',
   ];
 
   // ── Emergency detection state ──
@@ -65,8 +71,9 @@ class VoiceController extends ChangeNotifier {
   /// Used for voice-driven screen navigation (Phase 6).
   void Function(String routeName)? onNavigate;
 
-  /// Last detected language — used for next STT locale hint.
-  DetectedLanguage _lastLanguage = DetectedLanguage.hindi;
+  /// Last detected language — defaults to English (en_IN) so Android STT
+  /// cleanly transcribes both English and Romanized Hinglish.
+  DetectedLanguage _lastLanguage = DetectedLanguage.english;
 
   // ── Getters ──
   VoiceState get state => _state;
@@ -119,16 +126,16 @@ class VoiceController extends ChangeNotifier {
   /// Speak a warm doctor greeting when the screen opens.
   /// Only speaks once per controller lifecycle.
   Future<void> speakGreeting() async {
-    if (_greetingSpoken) return;
+    if (_greetingSpoken || _disposed) return;
     _greetingSpoken = true;
 
+    final epoch = _turnEpoch;
     final ready = await _ensureInit();
-    if (!ready) return;
+    if (!ready || _disposed || epoch != _turnEpoch) return;
 
     const greeting =
-        'Hmm... namaste... main aapki Veda hu... aapki doctor friend... '
-        'kahiye... main aapki kya madad kar sakti hu?... '
-        'main sun rahi hu...';
+        'नमस्ते! मैं वेदा हूँ, आपकी हेल्थ असिस्टेंट। '
+        'कहिए, आज मैं आपकी क्या मदद कर सकती हूँ?';
     _response = greeting;
     _setState(VoiceState.speaking);
 
@@ -138,7 +145,7 @@ class VoiceController extends ChangeNotifier {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Greeting error: $e');
     }
 
-    if (_state == VoiceState.speaking) {
+    if (!_disposed && epoch == _turnEpoch && _state == VoiceState.speaking) {
       _setState(VoiceState.idle);
     }
   }
@@ -157,7 +164,7 @@ class VoiceController extends ChangeNotifier {
         case VoiceState.idle:
         case VoiceState.error:
           _pauseWakeWord();
-          _isConversationActive = true; // Always enable auto-relisten
+          _isConversationActive = false; // Manual mic control — user taps when ready to speak
           await _startListening();
           break;
         case VoiceState.listening:
@@ -171,6 +178,7 @@ class VoiceController extends ChangeNotifier {
         case VoiceState.processing:
           // Allow cancellation during processing — force reset
           AppLogger.info(LogCategory.lifecycle, '[VOICE] Tap during processing — force reset');
+          _turnEpoch++;
           _processingInProgress = false;
           _isConversationActive = false;
           await _stt.cancel();
@@ -197,7 +205,10 @@ class VoiceController extends ChangeNotifier {
 
   /// Stop continuous conversation mode.
   void stopConversation() {
+    _turnEpoch++;
     _isConversationActive = false;
+    _processingInProgress = false;
+    _busy = false;
     _stt.cancel();
     _voiceEngine.stop();
     _setState(VoiceState.idle);
@@ -231,26 +242,30 @@ class VoiceController extends ChangeNotifier {
         notifyListeners();
       },
       onTimeout: () {
-        // ── Graceful timeout: doctor-like retry message ──
+        // User did not speak or turned off mic — quietly return to idle without any popup
         AppLogger.info(
           LogCategory.lifecycle,
-          '[VOICE] Timeout — speaking retry prompt',
+          '[VOICE] STT timeout — returning to idle silently',
         );
         _transcript = '';
-        _response = "Hmm... mujhe awaaz clear nahi aa rahi... "
-            "ek second... kya aap dobara bol sakte ho?... "
-            "main sun rahi hu...";
-        _speakResponse(_response, 'hi-IN');
+        _response = '';
+        if (!_disposed && _state == VoiceState.listening) {
+          _setState(VoiceState.idle);
+        }
       },
       localeId: sttLocale,
     );
   }
 
   Future<void> _stopListening() async {
-    await _stt.stopListening();
-    if (_transcript.trim().isNotEmpty) {
-      _processTranscript(_transcript);
+    _isConversationActive = false;
+    final pending = _transcript.trim();
+    if (pending.isNotEmpty) {
+      await _stt.stopListening();
+      _processTranscript(pending);
     } else {
+      await _stt.cancel();
+      _response = '';
       _setState(VoiceState.idle);
     }
   }
@@ -270,11 +285,8 @@ class VoiceController extends ChangeNotifier {
     }
 
     if (text.trim().isEmpty) {
-      // Speak friendly retry instead of showing error
-      _response = "Hmm... mujhe theek se sunai nahi diya... "
-          "kya aap thoda zor se bol sakte ho?... "
-          "main sun rahi hu...";
-      _speakResponse(_response, 'hi-IN');
+      _response = '';
+      _setState(VoiceState.idle);
       return;
     }
 
@@ -299,23 +311,29 @@ class VoiceController extends ChangeNotifier {
     }
 
     _processingInProgress = true;
+    final epoch = _turnEpoch;
     _setState(VoiceState.processing);
 
     // ── Stop STT immediately — mic must be off during processing/speaking ──
     await _stt.cancel();
+    if (_disposed || epoch != _turnEpoch) {
+      _processingInProgress = false;
+      return;
+    }
 
     try {
-      await _processTranscriptInner(text);
+      await _processTranscriptInner(text, epoch);
     } catch (e) {
+      if (_disposed || epoch != _turnEpoch) return;
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Pipeline error: $e');
       _response = "Kuch gadbad ho gayi. Dobara try karein.";
       try {
-        await _speakResponse(_response, 'hi-IN');
+        await _speakResponse(_response, 'hi-IN', epoch);
       } catch (_) {}
     } finally {
       _processingInProgress = false;
       // Safety net: ensure we always return to idle if state got stuck
-      if (_state == VoiceState.processing) {
+      if (!_disposed && _state == VoiceState.processing) {
         _setState(VoiceState.idle);
       }
     }
@@ -323,7 +341,8 @@ class VoiceController extends ChangeNotifier {
 
   /// Inner processing logic — separated so the outer method can add
   /// timeout + error safety net around it.
-  Future<void> _processTranscriptInner(String text) async {
+  Future<void> _processTranscriptInner(String text, int epoch) async {
+    if (_disposed || epoch != _turnEpoch) return;
     // ── Detect language ──
     final detected = LanguageDetector.detect(text);
     _lastLanguage = detected;
@@ -351,16 +370,16 @@ class VoiceController extends ChangeNotifier {
           _awaitingEmergencyConfirmation = false;
           EmergencyService().triggerSOS();
           _response = isHindi
-              ? 'SOS bhej diya gaya hai. Aapke emergency contacts ko alert hoga.'
+              ? 'एस ओ एस अलर्ट भेज दिया गया है। आपके परिवार को तुरंत सूचना मिल जाएगी।'
               : 'SOS has been sent. Your emergency contacts will be alerted.';
-          await _speakResponse(_response, ttsLocale);
+          await _speakResponse(_response, ttsLocale, epoch);
           return;
         } else {
           _awaitingEmergencyConfirmation = false;
           _response = isHindi
-              ? 'Theek hai, SOS nahi bheja. Agar madad chahiye to mujhe bataiye.'
+              ? 'ठीक है, एस ओ एस नहीं भेजा गया। अगर कोई भी मदद चाहिए तो मुझे बताइए।'
               : 'OK, SOS not sent. Let me know if you need help.';
-          await _speakResponse(_response, ttsLocale);
+          await _speakResponse(_response, ttsLocale, epoch);
           return;
         }
       }
@@ -368,7 +387,7 @@ class VoiceController extends ChangeNotifier {
       // First detection — ask for confirmation
       _awaitingEmergencyConfirmation = true;
       _response = EmergencyDetector.getConfirmationPrompt(emergency, isHindi);
-      await _speakResponse(_response, ttsLocale);
+      await _speakResponse(_response, ttsLocale, epoch);
       return;
     } else {
       // Reset if user says something normal
@@ -409,7 +428,7 @@ class VoiceController extends ChangeNotifier {
         }
 
         if (_response.isNotEmpty) {
-          await _speakResponse(_response, ttsLocale);
+          await _speakResponse(_response, ttsLocale, epoch);
         }
         return;
       }
@@ -420,11 +439,18 @@ class VoiceController extends ChangeNotifier {
       );
     }
 
+    if (_disposed || epoch != _turnEpoch) return;
+
     // ── AI Brain (with automatic fallback) ──
     try {
       final aiResponse = await _ai.generateResponse(text, language: detected);
+      if (_disposed || epoch != _turnEpoch) return;
 
       _response = aiResponse.text;
+      // Show the text reply immediately (~2-3s) while voice audio prepares.
+      if (!ActionHandler.isActionResponse(_response)) {
+        notifyListeners();
+      }
 
       AppLogger.info(
         LogCategory.lifecycle,
@@ -441,20 +467,22 @@ class VoiceController extends ChangeNotifier {
             action,
             hindi: isHindi,
           );
+          if (_disposed || epoch != _turnEpoch) return;
           _response = result.spokenResponse;
-          await _speakResponse(_response, ttsLocale);
+          await _speakResponse(_response, ttsLocale, epoch);
           return;
         }
       }
 
       // ── Normal text response → speak with emotion ──
-      await _speakWithEmotion(_response, ttsLocale, aiResponse.emotion);
+      await _speakWithEmotion(_response, ttsLocale, aiResponse.emotion, epoch);
     } catch (e) {
+      if (_disposed || epoch != _turnEpoch) return;
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Process error: $e');
       _response = detected == DetectedLanguage.english
           ? "Something went wrong. Please try again."
           : "Kuch gadbad ho gayi. Dobara try karein.";
-      await _speakResponse(_response, ttsLocale);
+      await _speakResponse(_response, ttsLocale, epoch);
     }
   }
 
@@ -462,44 +490,72 @@ class VoiceController extends ChangeNotifier {
   Future<void> _speakWithEmotion(
     String text,
     String locale,
-    dynamic emotion,
-  ) async {
+    dynamic emotion, [
+    int? epoch,
+  ]) async {
+    final activeEpoch = epoch ?? _turnEpoch;
+    if (_disposed || activeEpoch != _turnEpoch) return;
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
-    _setState(VoiceState.speaking);
+    if (_disposed || activeEpoch != _turnEpoch) return;
     try {
-      // VoiceEngine handles text cleaning, ElevenLabs → flutter_tts fallback
-      await _voiceEngine.speakWithEmotion(text, locale, emotion);
+      // Keep UI in processing until audio is buffered & ready, so "Speaking..."
+      // appears the instant audio actually starts playing.
+      await _voiceEngine.speakWithEmotion(
+        text,
+        locale,
+        emotion,
+        onPlaybackStarted: () {
+          if (!_disposed && activeEpoch == _turnEpoch) {
+            _setState(VoiceState.speaking);
+          }
+        },
+      );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
     }
     // After speaking: auto-relisten or idle
-    await _afterSpeaking();
+    await _afterSpeaking(activeEpoch);
   }
 
   // ── Speak (plain, for fallback/retry) ──
-  Future<void> _speakResponse(String text, String locale) async {
+  Future<void> _speakResponse(String text, String locale, [int? epoch]) async {
+    final activeEpoch = epoch ?? _turnEpoch;
+    if (_disposed || activeEpoch != _turnEpoch) return;
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
-    _setState(VoiceState.speaking);
+    if (_disposed || activeEpoch != _turnEpoch) return;
     try {
-      // VoiceEngine handles text cleaning, ElevenLabs → flutter_tts fallback
-      await _voiceEngine.speak(text, locale);
+      await _voiceEngine.speak(
+        text,
+        locale,
+        onPlaybackStarted: () {
+          if (!_disposed && activeEpoch == _turnEpoch) {
+            _setState(VoiceState.speaking);
+          }
+        },
+      );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
     }
     // After speaking: auto-relisten or idle
-    await _afterSpeaking();
+    await _afterSpeaking(activeEpoch);
   }
 
   /// Post-speaking handler: auto-relisten in conversation mode, else idle.
-  Future<void> _afterSpeaking() async {
-    if (_state != VoiceState.speaking) return;
+  Future<void> _afterSpeaking([int? epoch]) async {
+    final activeEpoch = epoch ?? _turnEpoch;
+    if (_disposed || activeEpoch != _turnEpoch || _state != VoiceState.speaking) {
+      return;
+    }
 
     if (_isConversationActive) {
       // Brief delay to prevent mic from picking up TTS audio tail
       await Future.delayed(_relistenDelay);
-      if (_isConversationActive && _state == VoiceState.speaking) {
+      if (!_disposed &&
+          activeEpoch == _turnEpoch &&
+          _isConversationActive &&
+          _state == VoiceState.speaking) {
         AppLogger.info(
           LogCategory.lifecycle,
           '[VOICE] Auto-relisten (conversation mode)',
@@ -513,6 +569,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   Future<void> _stopSpeaking() async {
+    _turnEpoch++;
     await _voiceEngine.stop();
     _isConversationActive = false;
     _processingInProgress = false;
@@ -524,13 +581,16 @@ class VoiceController extends ChangeNotifier {
   /// Does NOT resume wake word — caller must handle that separately.
   void forceReset() {
     AppLogger.warn(LogCategory.lifecycle, '[VOICE] Force reset triggered');
+    _turnEpoch++;
     _busy = false;
     _processingInProgress = false;
     _isConversationActive = false;
     _stt.cancel();
     _voiceEngine.stop();
     // _wakeWord.stop();
-    _setState(VoiceState.idle);
+    if (!_disposed) {
+      _setState(VoiceState.idle);
+    }
   }
 
   // ══════════════════════════════════════════════
@@ -569,38 +629,44 @@ class VoiceController extends ChangeNotifier {
   // ══════════════════════════════════════════════
 
   Future<void> startWakeWordDetection() async {
-    // Wake word disabled as per user request
-    /*
-    _wakeWord.onWakeWordDetected = (String text) {
+    _wakeWord.onWakeWordDetected = (String text) async {
+      if (_disposed || _state != VoiceState.idle) return;
       final stripped = _stripWakeWordPrefix(text);
       if (stripped.trim().isNotEmpty) {
-        AppLogger.info(LogCategory.lifecycle, '[VOICE] Wake word + command detected: "$stripped"');
-        _transcript = text;
+        AppLogger.info(
+          LogCategory.lifecycle,
+          '[VOICE] Wake word + command detected: "$stripped"',
+        );
+        _transcript = stripped;
         notifyListeners();
-        _processTranscript(text);
+        _processTranscript(stripped);
       } else {
-        AppLogger.info(LogCategory.lifecycle, '[VOICE] Wake word only detected — starting listener');
-        _startListening();
+        AppLogger.info(
+          LogCategory.lifecycle,
+          '[VOICE] Wake word detected — opening mic',
+        );
+        await Future.delayed(const Duration(milliseconds: 200));
+        if (!_disposed && _state == VoiceState.idle) {
+          await _startListening();
+        }
       }
     };
     await _wakeWord.start();
-    */
   }
 
   /// Stop wake word detection.
   void stopWakeWordDetection() {
-    // _wakeWord.stop();
+    _wakeWord.stop();
   }
 
   void _pauseWakeWord() {
-    // _wakeWord.stop();
+    _wakeWord.stop();
   }
 
   void _resumeWakeWord() {
-    // Only resume if not in conversation mode
-    // if (!_isConversationActive) {
-    //   _wakeWord.resume();
-    // }
+    if (!_disposed && !_isConversationActive && _state == VoiceState.idle) {
+      _wakeWord.resume();
+    }
   }
 
   // ── State helpers ──
@@ -623,6 +689,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Reset to idle state.
   void reset() {
+    _turnEpoch++;
     _stt.cancel();
     _voiceEngine.stop();
     _transcript = '';
@@ -632,11 +699,18 @@ class VoiceController extends ChangeNotifier {
     _processingInProgress = false;
     _isConversationActive = false;
     _ai.clearMemory();
-    _setState(VoiceState.idle);
+    if (!_disposed) {
+      _setState(VoiceState.idle);
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _turnEpoch++;
+    _isConversationActive = false;
+    _processingInProgress = false;
+    _wakeWord.stop();
     _stt.dispose();
     _voiceEngine.dispose();
     super.dispose();

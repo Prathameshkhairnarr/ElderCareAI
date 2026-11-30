@@ -48,15 +48,31 @@ class ConversationMemory {
   /// User: risk kitna hai
   /// Assistant: Aapka risk score...
   /// ```
-  String getFormattedHistory() {
+  ///
+  /// [limitTurns] keeps only the most recent N turns.
+  /// [maxLineChars] one-lines and clips each line — long rambling replies
+  /// otherwise cost hundreds of extra prompt tokens on every request.
+  String getFormattedHistory({int? limitTurns, int? maxLineChars}) {
     if (_turns.isEmpty) return '';
 
+    final take = limitTurns ?? maxTurns;
+    final start = _turns.length > take ? _turns.length - take : 0;
+
     final buffer = StringBuffer();
-    for (final turn in _turns) {
-      buffer.writeln('User: ${turn.userText}');
-      buffer.writeln('Assistant: ${turn.assistantResponse}');
+    for (final turn in _turns.skip(start)) {
+      buffer.writeln('User: ${_clip(turn.userText, maxLineChars)}');
+      buffer.writeln(
+        'Assistant: ${_clip(turn.assistantResponse, maxLineChars)}',
+      );
     }
     return buffer.toString().trim();
+  }
+
+  String _clip(String text, int? maxChars) {
+    final limit = maxChars ?? 200;
+    final oneLine = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (oneLine.length <= limit) return oneLine;
+    return '${oneLine.substring(0, limit)}…';
   }
 
   /// Get the last user query, or null if no history.

@@ -3,10 +3,13 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import 'app_logger.dart';
+import 'free_model_budget.dart';
 
-/// Service that reads prescription images via Gemini Vision API.
+/// Service that reads prescription images via a vision LLM.
 ///
-/// Uses `gemini-2.0-flash` with a detailed medical-assistant system prompt.
+/// Primary : FreeModel chat-completions vision (`gemini-3.7-flash`).
+/// Fallback: direct Google Gemini Vision.
+/// Both share the same detailed medical-assistant system prompt.
 /// All stages are logged so issues are instantly visible in the console.
 class PrescriptionService {
   static final PrescriptionService _instance = PrescriptionService._();
@@ -141,6 +144,109 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
     }
   }
 
+  /// FreeModel vision pass — primary reader for prescription images.
+  ///
+  /// Uses the same single brain model and the same quota as chat. Budget is
+  /// checked first; a scan costs far more than a chat turn (image tokens), so
+  /// when the monthly guard trips the reader falls back to direct Gemini.
+  Future<String?> _analyzeViaFreeModel(
+    String base64Image,
+    String mimeType,
+    Stopwatch stopwatch,
+  ) async {
+    if (!ApiConfig.isFreeModelEnabled) return null;
+
+    // A scanned page typically costs ~3–5K tokens including the image.
+    if (!await FreeModelBudget.instance.canSpend(estimated: 5000)) {
+      AppLogger.warn(
+        LogCategory.network,
+        '[RX] FreeModel budget guard active — using Gemini Vision instead',
+      );
+      return null;
+    }
+
+    const userPrompt =
+        'Please first verify whether this image is a doctor prescription, '
+        'pharmacy slip, medical report, or medicine package. If it is NOT a '
+        'prescription, tell the user clearly in Hinglish as instructed. If it '
+        'IS a prescription, extract all medicine names, dosages, timings, and '
+        'explanations in simple Hinglish for an elderly person.';
+
+    try {
+      AppLogger.info(
+        LogCategory.network,
+        '[RX] 📤 Sending request to FreeModel Vision '
+        '(${ApiConfig.freeModelModel})...',
+      );
+
+      final response = await http
+          .post(
+            Uri.parse(ApiConfig.freeModelEndpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ${ApiConfig.freeModelApiKey}',
+            },
+            body: jsonEncode({
+              'model': ApiConfig.freeModelModel,
+              'messages': [
+                {'role': 'system', 'content': _systemInstruction},
+                {
+                  'role': 'user',
+                  'content': [
+                    {'type': 'text', 'text': userPrompt},
+                    {
+                      'type': 'image_url',
+                      'image_url': {
+                        'url': 'data:$mimeType;base64,$base64Image',
+                      },
+                    },
+                  ],
+                },
+              ],
+              'temperature': 0.3,
+              'max_tokens': 2048,
+            }),
+          )
+          .timeout(const Duration(seconds: 90));
+
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          LogCategory.network,
+          '[RX] ⚠️ FreeModel Vision HTTP ${response.statusCode} — '
+          'falling back to Gemini',
+        );
+        return null;
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final usage = json['usage'] as Map<String, dynamic>?;
+      await FreeModelBudget.instance.record(
+        (usage?['total_tokens'] as num?)?.toInt() ?? 0,
+      );
+
+      final choices = json['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) return null;
+
+      final message = (choices[0] as Map<String, dynamic>)['message']
+          as Map<String, dynamic>?;
+      final text = message?['content'];
+      if (text is! String || text.trim().isEmpty) return null;
+
+      AppLogger.info(
+        LogCategory.network,
+        '[RX] ✅ FreeModel read the prescription — '
+        '${text.length} chars in ${stopwatch.elapsedMilliseconds}ms',
+      );
+      return text.trim();
+    } catch (e) {
+      AppLogger.warn(
+        LogCategory.network,
+        '[RX] ⚠️ FreeModel vision error: $e — falling back to Gemini',
+      );
+      return null;
+    }
+  }
+
   /// Reads a local image file and sends it to Gemini to extract prescription data.
   /// Returns the analysis text, or null on failure.
   Future<String?> analyzePrescriptionImage(File imageFile) async {
@@ -160,13 +266,17 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
       '    📁 File: ${imageFile.path}\n'
       '    📏 Size: ${(fileSize / 1024).toStringAsFixed(1)} KB\n'
       '    🏷️ MIME: $mimeType\n'
-      '    🤖 Model: ${ApiConfig.geminiModel} (Google Gemini Vision)\n'
-      '    🔑 Key: ${ApiConfig.geminiApiKey.isNotEmpty ? "configured (${ApiConfig.geminiApiKey.substring(0, 8)}...)" : "❌ MISSING"}',
+      '    🤖 Primary: ${ApiConfig.freeModelModel} (FreeModel Vision)\n'
+      '    🤖 Fallback: ${ApiConfig.geminiModel} (Google Gemini Vision)\n'
+      '    🔑 FreeModel: ${ApiConfig.isFreeModelEnabled ? "configured" : "❌ not configured"} | '
+      'Gemini: ${ApiConfig.geminiApiKey.isNotEmpty ? "configured (${ApiConfig.geminiApiKey.substring(0, 8)}...)" : "❌ MISSING"}',
     );
 
-    if (ApiConfig.geminiApiKey.isEmpty) {
-      AppLogger.error(LogCategory.network, '[RX] ❌ Gemini API key is missing.');
-      throw Exception('Gemini API key is missing. Please add GEMINI_API_KEY in your .env file.');
+    if (!ApiConfig.isFreeModelEnabled && ApiConfig.geminiApiKey.isEmpty) {
+      AppLogger.error(LogCategory.network, '[RX] ❌ No vision provider configured.');
+      throw Exception(
+        'No AI vision provider configured. Please add FREEMODEL_API_KEY or GEMINI_API_KEY in your .env file.',
+      );
     }
 
     try {
@@ -178,7 +288,15 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
         '[RX] ✅ Base64 encoded — ${base64Image.length} chars (${(base64Image.length / 1024).toStringAsFixed(1)} KB)',
       );
 
-      // ── Step 3: Build request payload for Gemini Vision ──
+      // ── Step 3: Primary — FreeModel vision ──
+      final freeModelResult = await _analyzeViaFreeModel(
+        base64Image,
+        mimeType,
+        stopwatch,
+      );
+      if (freeModelResult != null) return freeModelResult;
+
+      // ── Step 4: Build request payload for Gemini Vision (fallback) ──
       final requestBody = {
         'system_instruction': {
           'parts': [
@@ -212,15 +330,14 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
         'Content-Type': 'application/json',
       };
 
-      // ── Step 4: Make API call with model fallback and retry ──
+      // ── Step 5: Make API call with model fallback and retry ──
       // gemini-3-flash-preview is prioritized as it has the best uptime.
-      final candidateModels = <String>{
+      final candidateModels = <String>[
         'gemini-3-flash-preview',
         ApiConfig.geminiModel,
-        'gemini-3.5-flash',
-        'gemini-3.7-flash',
+        'gemini-2.5-flash',
         'gemini-flash-latest',
-      }.toList();
+      ].where((m) => m.trim().isNotEmpty).toList();
 
       http.Response? response;
 
@@ -279,7 +396,7 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
         '[RX] 📥 Response received — HTTP ${response.statusCode} — ${stopwatch.elapsedMilliseconds}ms',
       );
 
-      // ── Step 5: Handle non-200 responses ──
+      // ── Step 6: Handle non-200 responses ──
       if (response.statusCode != 200) {
         final errorPreview = response.body.length > 500
             ? response.body.substring(0, 500)
@@ -302,7 +419,7 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
         throw Exception('API Error: ${response.statusCode}');
       }
 
-      // ── Step 6: Parse Gemini response ──
+      // ── Step 7: Parse Gemini response ──
       final json = jsonDecode(response.body) as Map<String, dynamic>;
 
       if (json.containsKey('error')) {
@@ -336,7 +453,7 @@ Ye information sirf aapki better understanding ke liye hai. In dawaiyon ka dose 
         throw Exception('Empty response from AI.');
       }
 
-      // ── Step 7: Success! ──
+      // ── Step 8: Success! ──
       final previewLength = resultText.length > 200 ? 200 : resultText.length;
       AppLogger.info(
         LogCategory.network,

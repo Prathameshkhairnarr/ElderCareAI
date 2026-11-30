@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter_tts/flutter_tts.dart';
 import '../services/app_logger.dart';
 import 'voice_selector.dart';
@@ -9,13 +10,23 @@ import 'emotion_tagger.dart';
 ///
 /// Features:
 ///   - Default locale: hi-IN with en-IN fallback
+///   - Prefers the Google TTS engine on Android (best Hindi voices)
 ///   - Auto-selects best female voice via [VoiceSelector]
 ///   - Pre-TTS naturalization via [SpeechNaturalizer]
 ///   - Sentence-by-sentence chunked playback
 ///   - Debounce guard to prevent double-speak
 ///   - Stop-before-new speech management
 ///   - Elder-friendly rate/pitch clamping
+///
+/// IMPORTANT: this is a singleton. flutter_tts registers a single method-call
+/// handler per channel, so creating two [TtsService] instances silently breaks
+/// the completion callback (speech plays but the await hangs → "TTS chunk
+/// timeout" and no follow-up audio).
 class TtsService {
+  TtsService._();
+  static final TtsService instance = TtsService._();
+  factory TtsService() => instance;
+
   final FlutterTts _tts = FlutterTts();
   bool _isSpeaking = false;
   Completer<void>? _speakCompleter;
@@ -36,15 +47,15 @@ class TtsService {
   //  ELDER-FRIENDLY PARAMETER BOUNDS
   // ══════════════════════════════════════════════════════
 
-  /// Speech rate bounds: clear but not too slow for elders.
-  static const double _minRate = 0.42;
-  static const double _maxRate = 0.55;
-  static const double _defaultRate = 0.48;
+  /// Speech rate bounds: normal, clear pace for elders.
+  static const double _minRate = 0.44;
+  static const double _maxRate = 0.54;
+  static const double _defaultRate = 0.49;
 
-  /// Pitch bounds: warm and natural.
-  static const double _minPitch = 1.0;
-  static const double _maxPitch = 1.10;
-  static const double _defaultPitch = 1.06;
+  /// Pitch bounds: calm, natural female tone.
+  static const double _minPitch = 0.94;
+  static const double _maxPitch = 1.02;
+  static const double _defaultPitch = 0.98;
 
   /// Volume: always maximum clarity.
   static const double _volume = 1.0;
@@ -65,6 +76,35 @@ class TtsService {
   /// Initialize with Hindi female voice and elder-friendly tuning.
   Future<void> initialize() async {
     try {
+      // ── Prefer the Google TTS engine on Android ──
+      // OEM engines (Samsung/Oppo) expose hundreds of voices but reject
+      // Google voice names with "Voice name not found", leaving the app
+      // silent. Switching to com.google.android.tts fixes that.
+      if (Platform.isAndroid) {
+        try {
+          final engines = await _tts.getEngines;
+          if (engines is List) {
+            final names = engines.map((e) => e.toString()).toList();
+            final google = names.firstWhere(
+              (e) => e.contains('com.google.android.tts'),
+              orElse: () => '',
+            );
+            if (google.isNotEmpty) {
+              await _tts.setEngine(google);
+              AppLogger.info(
+                LogCategory.lifecycle,
+                '[VOICE] TTS engine: Google TTS',
+              );
+            }
+          }
+        } catch (e) {
+          AppLogger.warn(
+            LogCategory.lifecycle,
+            '[VOICE] Could not switch TTS engine: $e',
+          );
+        }
+      }
+
       // ── Language availability check ──
       final hindiAvailable = await _isLanguageAvailable('hi-IN');
       if (hindiAvailable) {
@@ -84,10 +124,18 @@ class TtsService {
       await VoiceSelector.instance.selectBestVoice(_tts);
       if (VoiceSelector.instance.hasVoice) {
         final voice = VoiceSelector.instance.cachedVoice!;
-        await _tts.setVoice({
-          'name': voice['name'] ?? '',
-          'locale': voice['locale'] ?? '',
-        });
+        try {
+          await _tts.setVoice({
+            'name': voice['name'] ?? '',
+            'locale': voice['locale'] ?? '',
+          });
+        } catch (_) {
+          AppLogger.warn(
+            LogCategory.lifecycle,
+            '[VOICE] Voice "${voice['name']}" rejected by device — '
+            'language default will be used',
+          );
+        }
       }
 
       // ── Elder-friendly tuning ──
@@ -216,13 +264,21 @@ class TtsService {
           await _tts.setLanguage(locale);
           _currentLocale = locale;
 
-          // Re-apply female voice for the new locale
+          // Re-apply cached female voice only if it matches the target language
           if (VoiceSelector.instance.hasVoice) {
             final voice = VoiceSelector.instance.cachedVoice!;
-            await _tts.setVoice({
-              'name': voice['name'] ?? '',
-              'locale': voice['locale'] ?? '',
-            });
+            final voiceLang = (voice['locale'] ?? '').split('-').first;
+            final targetLang = locale.toLowerCase().split('-').first;
+            if (voiceLang == targetLang) {
+              try {
+                await _tts.setVoice({
+                  'name': voice['name'] ?? '',
+                  'locale': voice['locale'] ?? '',
+                });
+              } catch (_) {
+                // Device rejected this voice — locale default still speaks.
+              }
+            }
           }
         } else {
           AppLogger.warn(
@@ -298,22 +354,26 @@ class TtsService {
   Future<void> _speakChunk(String chunk) async {
     if (chunk.trim().isEmpty || _cancelRequested) return;
 
-    _speakCompleter = Completer<void>();
+    // Capture the completer locally — the completion handler may fire before
+    // the awaited future is read and nulls `_speakCompleter`.
+    final completer = Completer<void>();
+    _speakCompleter = completer;
     _isSpeaking = true;
 
     try {
       await _tts.speak(chunk);
-      // Wait for completion or cancellation
-      await _speakCompleter?.future.timeout(
-        const Duration(seconds: 30),
+      // Wait for completion or cancellation (handler or stop() completes it).
+      await completer.future.timeout(
+        const Duration(seconds: 20),
         onTimeout: () {
-          _isSpeaking = false;
           AppLogger.warn(LogCategory.lifecycle, '[VOICE] TTS chunk timeout');
         },
       );
     } catch (e) {
-      _isSpeaking = false;
       AppLogger.error(LogCategory.lifecycle, '[VOICE] TTS speak failed: $e');
+    } finally {
+      if (identical(_speakCompleter, completer)) _speakCompleter = null;
+      _isSpeaking = false;
     }
   }
 

@@ -182,6 +182,9 @@ class ResilientHttp {
             }
             attempt--; // Retry this attempt with new token
             continue;
+          } else if (currentHeaders != null &&
+              currentHeaders.containsKey('Authorization')) {
+            await AuthService().handleSessionExpired();
           }
         }
 

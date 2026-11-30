@@ -160,9 +160,15 @@ class VoiceSelector {
       score -= 10;
     }
 
-    // ── Prefer network voices (often higher quality on Android) ──
+    // ── Prefer locally installed voices ──
+    // Network voices need data and some Android TTS engines reject them with
+    // "Voice name not found", which leaves the app silent. A local voice always
+    // works, and for elder use reliability beats a marginal quality gain.
+    if (name.contains('local')) {
+      score += 10;
+    }
     if (name.contains('network') || name.contains('online')) {
-      score += 5;
+      score -= 10;
     }
 
     // ── Male hint penalty (lower priority, not exclude) ──

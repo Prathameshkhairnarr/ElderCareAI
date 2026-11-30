@@ -6,6 +6,7 @@ import '../config/api_config.dart';
 import '../services/app_logger.dart';
 import '../services/health_profile_service.dart';
 import '../services/risk_score_provider.dart';
+import '../services/free_model_budget.dart';
 import 'conversation_memory.dart';
 import 'emotion_tagger.dart';
 import 'language_detector.dart';
@@ -15,9 +16,10 @@ import 'ai_brain_service.dart' show AiResponse;
 /// Hybrid AI Brain specifically for the CHILD UI (My Buddy).
 ///
 /// Pipeline (priority order):
-///   1. Try Azure OpenAI (eldercare-gpt / child-gpt)
-///   2. If Azure OpenAI not configured → fallback to Gemini
-///   3. Safety: It actively tries to keep the kid on track and does not act like a doctor.
+///   1. Try FreeModel (gemini-3.7-flash)
+///   2. If FreeModel unavailable → fallback to Gemini
+///   3. If Gemini unavailable → legacy Azure OpenAI / GitHub Models
+///   4. Safety: It actively tries to keep the kid on track and does not act like a doctor.
 class ChildBrainService {
   ChildBrainService._();
   static final ChildBrainService instance = ChildBrainService._();
@@ -62,7 +64,10 @@ class ChildBrainService {
       '\n'
       'For questions: ONLY plain text. JSON is NOT REQUIRED for the buddy module.';
 
-  bool get isAiEnabled => ApiConfig.isAzureOpenAiEnabled || _isGeminiEnabled;
+  bool get isAiEnabled =>
+      ApiConfig.isFreeModelEnabled ||
+      ApiConfig.isAzureOpenAiEnabled ||
+      _isGeminiEnabled;
   bool get _isGeminiEnabled => ApiConfig.geminiApiKey.isNotEmpty;
 
   Future<AiResponse> generateResponse(
@@ -81,19 +86,21 @@ class ChildBrainService {
     final stopwatch = Stopwatch()..start();
 
     try {
-      if (ApiConfig.isAzureOpenAiEnabled) {
-        final aiText = await _callAzureOpenAi(userInput, language).timeout(_apiTimeout);
+      // ── FreeModel (primary brain) ──
+      if (ApiConfig.isFreeModelEnabled) {
+        final aiText = await _callFreeModel(userInput, language).timeout(_apiTimeout);
         if (aiText != null && aiText.isNotEmpty) {
           final safe = _limitSentences(aiText, 4);
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
 
           stopwatch.stop();
-          AppLogger.info(LogCategory.lifecycle, '[CHILD_AI] ✅ USING: Azure OpenAI (gpt-4o) — ${stopwatch.elapsedMilliseconds}ms');
-          return AiResponse(text: safe, emotion: emotion, source: 'azure_openai');
+          AppLogger.info(LogCategory.lifecycle, '[CHILD_AI] ✅ USING: FreeModel (${ApiConfig.freeModelModel}) — ${stopwatch.elapsedMilliseconds}ms');
+          return AiResponse(text: safe, emotion: emotion, source: 'freemodel');
         }
       }
 
+      // ── Gemini fallback ──
       if (_isGeminiEnabled) {
         final aiText = await _callGemini(userInput, normalized, language).timeout(_apiTimeout);
         if (aiText != null && aiText.isNotEmpty) {
@@ -106,6 +113,20 @@ class ChildBrainService {
           return AiResponse(text: safe, emotion: emotion, source: 'gemini');
         }
       }
+
+      // ── Legacy Azure OpenAI / GitHub Models (last resort) ──
+      if (ApiConfig.isAzureOpenAiEnabled) {
+        final aiText = await _callAzureOpenAi(userInput, language).timeout(_apiTimeout);
+        if (aiText != null && aiText.isNotEmpty) {
+          final safe = _limitSentences(aiText, 4);
+          final emotion = EmotionTagger.tag(safe);
+          _memory.addTurn(userInput, safe);
+
+          stopwatch.stop();
+          AppLogger.info(LogCategory.lifecycle, '[CHILD_AI] ✅ USING: Azure OpenAI (gpt-4o) — ${stopwatch.elapsedMilliseconds}ms');
+          return AiResponse(text: safe, emotion: emotion, source: 'azure_openai');
+        }
+      }
     } on TimeoutException {
       stopwatch.stop();
     } catch (e) {
@@ -115,6 +136,65 @@ class ChildBrainService {
     }
 
     return AiResponse(text: "Oops, net thoda slow hai lagta hai. Kya tum wapas bol sakte ho?", emotion: EmotionTag.neutral, source: 'local');
+  }
+
+  // FreeModel — the single primary brain (one model, no provider hopping).
+  Future<String?> _callFreeModel(String rawInput, DetectedLanguage language) async {
+    if (!await FreeModelBudget.instance.canSpend()) return null;
+
+    final history = _memory.getFormattedHistory(
+      limitTurns: ApiConfig.freeModelHistoryTurns,
+      maxLineChars: ApiConfig.freeModelHistoryLineChars,
+    );
+    final userMessage = StringBuffer();
+    if (history.isNotEmpty) userMessage.write('[HISTORY]\n$history\n');
+    userMessage.write(_sanitizeInput(rawInput));
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse(ApiConfig.freeModelEndpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ${ApiConfig.freeModelApiKey}',
+            },
+            body: jsonEncode({
+              'model': ApiConfig.freeModelModel,
+              'messages': [
+                {'role': 'system', 'content': _systemPrompt},
+                {'role': 'user', 'content': userMessage.toString()},
+              ],
+              'temperature': 0.8,
+              'max_tokens': ApiConfig.freeModelChildMaxOutputTokens,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+
+      if (response.statusCode != 200) {
+        AppLogger.warn(
+          LogCategory.lifecycle,
+          '[CHILD_AI] FreeModel HTTP ${response.statusCode}: '
+          '${response.body.length > 200 ? response.body.substring(0, 200) : response.body}',
+        );
+        return null;
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final usage = json['usage'] as Map<String, dynamic>?;
+      await FreeModelBudget.instance.record(
+        (usage?['total_tokens'] as num?)?.toInt() ?? 0,
+      );
+
+      final choices = json['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) return null;
+
+      final message = choices[0]['message'] as Map<String, dynamic>?;
+      final text = (message?['content'] as String?)?.trim();
+      if (text != null && text.isNotEmpty) return text;
+    } catch (e) {
+      AppLogger.warn(LogCategory.lifecycle, '[CHILD_AI] FreeModel error: $e');
+    }
+    return null;
   }
 
   // Use identical api call architecture as AiBrainService for Azure

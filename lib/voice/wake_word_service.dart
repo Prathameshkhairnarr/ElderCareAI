@@ -24,14 +24,18 @@ class WakeWordService {
   /// Wake phrases to listen for (case-insensitive).
   static const _wakePhrases = [
     'hey veda',
-    'veda sahab',
     'hello veda',
-    'ok veda',
-    'hi veda',
-    'veda ji',
-    'hey wada',   // common STT mishearing
-    'hey vada',   // common STT mishearing
-    'a veda',     // partial match
+    'wassup veda',
+    'whats up veda',
+    'what\'s up veda',
+    'yo veda',
+    // Common STT phonetic variants
+    'hey wada',
+    'hey vada',
+    'hello wada',
+    'hello vada',
+    'yo wada',
+    'yo vada',
   ];
 
   /// Cooldown to prevent rapid re-triggers.
@@ -149,11 +153,13 @@ class WakeWordService {
                   '[WAKE] Wake word detected: "$phrase" in "$text"',
                 );
 
-                // Stop listening and trigger callback
-                _stopListening();
-                _isActive = false; // pause wake word while assistant is active
+                // Stop wake-word STT cleanly before handing mic to VoiceController
+                _isActive = false;
                 _stopWatchdog();
-                onWakeWordDetected?.call(text);
+                _speech.cancel().whenComplete(() {
+                  _isListening = false;
+                  onWakeWordDetected?.call(text);
+                });
               }
               break;
             }

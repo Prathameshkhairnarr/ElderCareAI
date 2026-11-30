@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:health/health.dart';
 import 'package:pedometer/pedometer.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -36,40 +37,54 @@ class HealthService {
 
   bool _isAuthenticating = false;
 
-  Future<bool> _ensureHealthPermissions({bool requestAuth = false}) async {
-    if (!_healthConnectAvailable) return false;
-    if (_healthPermissionsRequested && !requestAuth) return true;
-    
-    if (_isAuthenticating) return false;
-    _isAuthenticating = true;
+  static const List<HealthDataType> _allTypes = [
+    HealthDataType.STEPS,
+    HealthDataType.SLEEP_ASLEEP,
+    HealthDataType.BLOOD_OXYGEN,
+    HealthDataType.BLOOD_PRESSURE_SYSTOLIC,
+    HealthDataType.BODY_TEMPERATURE,
+  ];
 
-    final types = [
-      HealthDataType.STEPS,
-      HealthDataType.SLEEP_ASLEEP,
-      HealthDataType.BLOOD_OXYGEN,
-      HealthDataType.BLOOD_PRESSURE_SYSTOLIC,
-      HealthDataType.BODY_TEMPERATURE,
-    ];
+  /// Verify (and optionally request) Health Connect access.
+  ///
+  /// `types` limits the check to the record types about to be read. Never
+  /// assume access is granted just because a request dialog was shown — a
+  /// partial/denied grant used to leave reads running and spamming the log
+  /// with SecurityExceptions.
+  Future<bool> _ensureHealthPermissions({
+    bool requestAuth = false,
+    List<HealthDataType>? types,
+  }) async {
+    if (!_healthConnectAvailable) return false;
+    final checkTypes = types ?? _allTypes;
 
     try {
-      bool? hasPermissions = await _health.hasPermissions(types);
+      final hasPermissions = await _health.hasPermissions(checkTypes);
       if (hasPermissions == true) {
         _healthPermissionsRequested = true;
         return true;
       }
 
-      if (requestAuth) {
-        bool granted = await _health.requestAuthorization(types);
-        _healthPermissionsRequested = true;
+      if (!requestAuth || _isAuthenticating) return false;
+
+      _isAuthenticating = true;
+      try {
+        final granted = await _health.requestAuthorization(checkTypes);
+        _healthPermissionsRequested = granted;
         return granted;
+      } finally {
+        _isAuthenticating = false;
       }
-      
-      return false; // Silently fail if we aren't explicitly requesting auth
+    } on PlatformException catch (e) {
+      _healthPermissionsRequested = false;
+      AppLogger.warn(
+        LogCategory.lifecycle,
+        'Health Connect permission denied for $checkTypes: ${e.message}',
+      );
+      return false;
     } catch (e) {
       AppLogger.warn(LogCategory.lifecycle, 'Health authorization error: $e');
       return false;
-    } finally {
-      _isAuthenticating = false;
     }
   }
 
@@ -118,7 +133,9 @@ class HealthService {
 
   Future<int> getStepsToday() async {
     // If HC exists, try that first
-    if (await _ensureHealthPermissions()) {
+    if (await _ensureHealthPermissions(
+      types: const [HealthDataType.STEPS],
+    )) {
       try {
         final now = DateTime.now();
         final midnight = DateTime(now.year, now.month, now.day);
@@ -155,7 +172,9 @@ class HealthService {
 
   Future<double?> estimateSleep() async {
     // 1. Try Health Connect
-    if (await _ensureHealthPermissions()) {
+    if (await _ensureHealthPermissions(
+      types: const [HealthDataType.SLEEP_ASLEEP],
+    )) {
       try {
         final now = DateTime.now();
         final yesterday = DateTime(now.year, now.month, now.day).subtract(const Duration(hours: 24));
@@ -204,7 +223,7 @@ class HealthService {
   }
 
   Future<double?> _fetchFromHealthConnect(HealthDataType type) async {
-    if (!(await _ensureHealthPermissions())) return null;
+    if (!(await _ensureHealthPermissions(types: [type]))) return null;
     try {
       final now = DateTime.now();
       final yesterday = now.subtract(const Duration(days: 2)); // Look back 48 hrs

@@ -14,9 +14,29 @@ from dataclasses import dataclass
 
 logger = logging.getLogger("eldercare")
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = "gemini-2.0-flash"
-GEMINI_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+# Read GEMINI_API_KEY at call time (not import time) so values loaded from
+# .env by python-dotenv are always picked up. gemini-2.0-flash is retired
+# for new users, so default to a current model with a fallback chain.
+DEFAULT_GEMINI_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+]
+
+
+def _gemini_models() -> list[str]:
+    """Configured model(s) from GEMINI_MODEL, then the default fallback chain."""
+    configured = [
+        m.strip()
+        for m in os.environ.get("GEMINI_MODEL", "").split(",")
+        if m.strip()
+    ]
+    models: list[str] = []
+    for model in configured + DEFAULT_GEMINI_MODELS:
+        if model not in models:
+            models.append(model)
+    return models
 
 # The comprehensive Indian SMS scam detection prompt
 SMS_ANALYSIS_PROMPT = """You are an expert Indian SMS scam detector with deep knowledge of India's DLT (Distributed Ledger Technology) sender ID system regulated by TRAI.
@@ -89,7 +109,8 @@ def analyze_with_ai(message: str, sender: str = "") -> AiSmsVerdict | None:
     Analyze an SMS using Gemini AI with the comprehensive Indian scam detection prompt.
     Returns None if AI is unavailable or fails.
     """
-    if not GEMINI_API_KEY:
+    gemini_api_key = os.environ.get("GEMINI_API_KEY", "")
+    if not gemini_api_key:
         logger.warning("[AI-SMS] Gemini API key not configured, skipping AI analysis")
         return None
 
@@ -110,15 +131,33 @@ def analyze_with_ai(message: str, sender: str = "") -> AiSmsVerdict | None:
     }
 
     try:
-        response = httpx.post(
-            GEMINI_ENDPOINT,
-            json=request_body,
-            headers={"Content-Type": "application/json"},
-            timeout=8.0,
-        )
+        response = None
+        for model in _gemini_models():
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={gemini_api_key}"
+            )
+            try:
+                candidate = httpx.post(
+                    endpoint,
+                    json=request_body,
+                    headers={"Content-Type": "application/json"},
+                    timeout=10.0,
+                )
+            except Exception as exc:
+                logger.warning(f"[AI-SMS] Gemini {model} request failed: {exc}")
+                continue
 
-        if response.status_code != 200:
-            logger.warning(f"[AI-SMS] Gemini HTTP {response.status_code}")
+            if candidate.status_code == 200:
+                response = candidate
+                break
+
+            logger.warning(f"[AI-SMS] Gemini {model} HTTP {candidate.status_code}")
+            if candidate.status_code in (401, 403):
+                # Bad/blocked key — retrying other models will not help.
+                return None
+
+        if response is None:
             return None
 
         data = response.json()
@@ -131,7 +170,23 @@ def analyze_with_ai(message: str, sender: str = "") -> AiSmsVerdict | None:
         if not parts:
             return None
 
-        raw_text = parts[0].get("text", "").strip()
+        # Gemini 3.x can return thought parts first — skip them.
+        raw_text = ""
+        for part in parts:
+            if part.get("thought"):
+                continue
+            text = (part.get("text") or "").strip()
+            if text:
+                raw_text = text
+                break
+        if not raw_text:
+            return None
+
+        # Tolerate markdown-fenced JSON.
+        if raw_text.startswith("```"):
+            raw_text = raw_text.strip("`").strip()
+            if raw_text.lower().startswith("json"):
+                raw_text = raw_text[4:].strip()
 
         # Parse JSON response
         result = json.loads(raw_text)

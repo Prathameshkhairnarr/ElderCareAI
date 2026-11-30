@@ -48,36 +48,22 @@ class EmergencyDetector {
     'dil ka daura',
   ];
 
-  /// Medium-confidence phrases (need confirmation).
+  /// Medium-confidence phrases (explicit urgent distress / fall / breathing crisis).
+  /// Normal doctor symptoms (fever, pain, dizziness, feeling unwell) are NOT
+  /// intercepted here so AiBrainService (Doctor Veda) can address them properly
+  /// with empathy, immediate home-care guidance, and follow-up.
   static const _mediumPhrases = [
-    'chakkar',
-    'chakkar aa rahe',
-    'chakkar aa raha',
-    'bahut dard',
-    'dard ho raha',
-    'seene mein dard',
-    'chest pain',
     'saans nahi',
     'saans lene mein',
     'breathing problem',
     'cant breathe',
-    'tabiyat kharab',
-    'bahut bura',
-    'accha nahi lag raha',
-    'mujhe help',
-    'i need help',
+    'can\'t breathe',
     'sos bhejo',
     'sos send',
-    'please help',
-    'madad karo',
-    'madad chahiye',
-    'mujhe dard',
     'i am falling',
     'i fell down',
     'blood aa raha',
-    'bleeding',
-    'bukhar hai',
-    'high fever',
+    'heavy bleeding',
   ];
 
   /// Check user input for emergency phrases.
@@ -123,11 +109,11 @@ class EmergencyDetector {
     bool hindi,
   ) {
     if (hindi) {
-      return 'Lagta hai aapko madad chahiye. Kya main SOS bhejoon? '
-          'Haan boliye ya mic dabaaiye.';
+      return 'घबराइए मत, मैं आपके साथ हूँ। आपकी स्थिति गंभीर लग रही है, '
+          'क्या मैं तुरंत आपके परिवार को एस ओ एस अलर्ट भेज दूँ? हाँ बोलिए या माइक दबाइए।';
     } else {
-      return 'It sounds like you need help. Should I send an SOS? '
-          'Say yes or tap the mic.';
+      return 'Please stay calm, I am right here with you. This sounds serious — '
+          'should I send an SOS alert to your family right away? Say yes or tap the mic.';
     }
   }
 }

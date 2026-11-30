@@ -278,8 +278,8 @@ class IntentRouter {
     switch (intent) {
       case 'greeting':
         return hi
-            ? "Namaste! Main Didi hoon, aapki AI Doctor. Agar koi tabiyat ki pareshani ho toh bataiye."
-            : "Hello! I'm Didi, your AI Doctor. Tell me if you have any health concerns.";
+            ? "नमस्ते! मैं वेदा हूँ, आपकी एआई हेल्थ असिस्टेंट। बताइए, आज आपको क्या परेशानी है?"
+            : "Hello! I'm Veda, your AI health assistant. Tell me what health concern you have today.";
 
       case 'health_score':
         return _getHealthResponse(hi);

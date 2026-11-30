@@ -78,34 +78,40 @@ class EmergencyService extends ChangeNotifier {
 
   // Initialize
   Future<void> init() async {
-    await _loadContacts();
+    // Local cache first — instant, works offline, never blocks startup.
+    await _loadContactsLocal();
     // Retry any pending SOS that failed to sync
     _retryPendingSos();
+    // Refresh from backend in the background (network can be slow/cold).
+    unawaited(_refreshContactsFromApi());
   }
 
-  // Load contacts (API First, Fallback to Local)
-  Future<void> _loadContacts() async {
-    // 1. Try API
-    final apiContacts = await _api.getContacts();
-    if (apiContacts != null) {
-      _contacts = apiContacts.map((e) => EmergencyContact.fromJson(e)).toList();
-      notifyListeners();
-      _saveContactsLocal(); // Update Cache
-      return;
-    }
-
-    // 2. Fallback to Local
-    AppLogger.info(LogCategory.sos, 'API unreachable, loading local contacts');
+  // Load contacts (Local First, then API refresh)
+  Future<void> _loadContactsLocal() async {
     final prefs = await SharedPreferences.getInstance();
     final String? contactsJson = prefs.getString(_contactsKey);
-    if (contactsJson != null) {
-      try {
-        final List<dynamic> decoded = jsonDecode(contactsJson);
-        _contacts = decoded.map((e) => EmergencyContact.fromJson(e)).toList();
-        notifyListeners();
-      } catch (e) {
-        AppLogger.error(LogCategory.sos, 'Failed to parse local contacts: $e');
+    if (contactsJson == null) return;
+    try {
+      final List<dynamic> decoded = jsonDecode(contactsJson);
+      _contacts = decoded.map((e) => EmergencyContact.fromJson(e)).toList();
+      notifyListeners();
+    } catch (e) {
+      AppLogger.error(LogCategory.sos, 'Failed to parse local contacts: $e');
+    }
+  }
+
+  Future<void> _refreshContactsFromApi() async {
+    try {
+      final apiContacts = await _api.getContacts();
+      if (apiContacts == null) {
+        AppLogger.info(LogCategory.sos, 'API unreachable, using local contacts');
+        return;
       }
+      _contacts = apiContacts.map((e) => EmergencyContact.fromJson(e)).toList();
+      notifyListeners();
+      await _saveContactsLocal();
+    } catch (e) {
+      AppLogger.warn(LogCategory.sos, 'Contact refresh failed: $e');
     }
   }
 

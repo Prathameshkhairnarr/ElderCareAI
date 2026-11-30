@@ -5,11 +5,13 @@ import 'package:http/http.dart' as http;
 
 import '../config/api_config.dart';
 import '../services/app_logger.dart';
+import 'emotion_tagger.dart';
 
 /// Reason for ElevenLabs failure — used for precise fallback logging.
 enum ElevenLabsFailReason {
   notConfigured,
   quotaExceeded,
+  rateLimited,
   invalidApiKey,
   networkError,
   timeout,
@@ -41,22 +43,152 @@ class ElevenLabsService {
   ElevenLabsService._();
   static final ElevenLabsService instance = ElevenLabsService._();
 
-  /// Timeout for API requests — triggers fallback if exceeded.
-  static const _requestTimeout = Duration(seconds: 12);
+  /// Persistent HTTP client to reuse TLS connection across TTS calls.
+  static final http.Client _httpClient = http.Client();
 
-  /// LRU cache: text hash → MP3 bytes.
-  /// Avoids re-fetching audio for repeated phrases like greetings.
+  /// Timeout for API requests — generous for elevenlabsofficial.com queue.
+  static const _requestTimeout = Duration(seconds: 25);
+
+  /// LRU cache: text+voice+emotion hash → MP3 bytes.
   final Map<String, Uint8List> _audioCache = {};
+  /// LRU cache: text+voice+emotion hash → direct audio URL (for proxy streaming).
+  final Map<String, String> _urlCache = {};
   static const int _maxCacheEntries = 20;
 
   /// Whether ElevenLabs is configured with a real API key.
   bool get isConfigured => ApiConfig.isElevenLabsEnabled;
 
+  /// Synthesize text via elevenlabsofficial.com proxy and return the direct MP3 URL
+  /// for immediate streaming without waiting for full file download + disk write.
+  /// Returns null if not using the proxy (caller should use [synthesize]).
+  Future<String?> synthesizeDirectUrl(
+    String text, {
+    bool isMale = false,
+    EmotionTag emotion = EmotionTag.neutral,
+  }) async {
+    if (!isConfigured) {
+      throw const ElevenLabsException(
+        ElevenLabsFailReason.notConfigured,
+        'ElevenLabs API key not configured',
+      );
+    }
+    if (!ApiConfig.isElevenLabsProxy) return null;
+    if (text.trim().isEmpty) {
+      throw const ElevenLabsException(
+        ElevenLabsFailReason.emptyResponse,
+        'Empty text provided',
+      );
+    }
+
+    final cacheKey = '${isMale ? 'm' : 'f'}_${emotion.name}_${text.trim().toLowerCase()}';
+    if (_urlCache.containsKey(cacheKey)) {
+      AppLogger.info(LogCategory.lifecycle, '[VOICE] ElevenLabs URL cache hit');
+      return _urlCache[cacheKey];
+    }
+
+    final voiceId = isMale
+        ? ApiConfig.elevenLabsMaleVoiceId
+        : ApiConfig.elevenLabsFemaleVoiceId;
+    // Smooth, clear, unstrained professional doctor tone from start to finish
+    const stability = 0.72;
+    const style = 0.18;
+
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ${ApiConfig.elevenLabsApiKey}',
+      'Accept': 'application/json',
+    };
+    final payload = jsonEncode({
+      'text': text,
+      'model_id': ApiConfig.elevenLabsModel,
+      'voice_id': voiceId,
+      'voice_settings': {
+        'stability': stability,
+        'similarity_boost': 0.84,
+        'style': style,
+        'use_speaker_boost': true,
+      },
+    });
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _httpClient
+            .post(
+              Uri.parse(ApiConfig.elevenLabsEndpoint(isMale)),
+              headers: headers,
+              body: payload,
+            )
+            .timeout(_requestTimeout);
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body) as Map<String, dynamic>;
+          final directUrl =
+              (data['direct_url'] ?? data['audio_url'] ?? data['url'])
+                  as String?;
+          if (directUrl == null || directUrl.isEmpty) {
+            throw const ElevenLabsException(
+              ElevenLabsFailReason.emptyResponse,
+              'Proxy returned no direct_url for audio',
+            );
+          }
+          if (_urlCache.length >= _maxCacheEntries) {
+            _urlCache.remove(_urlCache.keys.first);
+          }
+          _urlCache[cacheKey] = directUrl;
+          return directUrl;
+        } else if (response.statusCode == 429 && attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 1200));
+          continue;
+        } else if (response.statusCode == 429) {
+          throw const ElevenLabsException(
+            ElevenLabsFailReason.rateLimited,
+            'Rate limited (429)',
+          );
+        } else if (response.statusCode == 402) {
+          throw const ElevenLabsException(
+            ElevenLabsFailReason.quotaExceeded,
+            'Quota exceeded (402)',
+          );
+        } else if (response.statusCode == 401) {
+          throw const ElevenLabsException(
+            ElevenLabsFailReason.invalidApiKey,
+            'Invalid API key (401)',
+          );
+        } else {
+          throw ElevenLabsException(
+            ElevenLabsFailReason.serverError,
+            'HTTP ${response.statusCode}',
+          );
+        }
+      } on TimeoutException {
+        throw ElevenLabsException(
+          ElevenLabsFailReason.timeout,
+          'Request timed out after ${_requestTimeout.inSeconds}s',
+        );
+      } on ElevenLabsException {
+        rethrow;
+      } catch (e) {
+        throw ElevenLabsException(
+          ElevenLabsFailReason.networkError,
+          'Network error: $e',
+        );
+      }
+    }
+    throw const ElevenLabsException(
+      ElevenLabsFailReason.rateLimited,
+      'Rate limited (429)',
+    );
+  }
+
   /// Synthesize text to MP3 audio bytes via ElevenLabs API.
   ///
   /// Returns raw MP3 [Uint8List] on success.
   /// Throws [ElevenLabsException] with a typed [ElevenLabsFailReason] on failure.
-  Future<Uint8List> synthesize(String text, {bool isMale = false}) async {
+  Future<Uint8List> synthesize(
+    String text, {
+    bool isMale = false,
+    EmotionTag emotion = EmotionTag.neutral,
+  }) async {
     if (!isConfigured) {
       throw const ElevenLabsException(
         ElevenLabsFailReason.notConfigured,
@@ -72,7 +204,7 @@ class ElevenLabsService {
     }
 
     // ── Check cache ──
-    final cacheKey = text.trim().toLowerCase();
+    final cacheKey = '${isMale ? 'm' : 'f'}_${emotion.name}_${text.trim().toLowerCase()}';
     if (_audioCache.containsKey(cacheKey)) {
       AppLogger.info(
         LogCategory.lifecycle,
@@ -83,30 +215,45 @@ class ElevenLabsService {
 
     // ── API call with timeout ──
     final stopwatch = Stopwatch()..start();
+    final voiceId = isMale
+        ? ApiConfig.elevenLabsMaleVoiceId
+        : ApiConfig.elevenLabsFemaleVoiceId;
+    final useProxy = ApiConfig.isElevenLabsProxy;
+
+    // Smooth, clear, unstrained professional doctor tone from start to finish
+    const stability = 0.72;
+    const style = 0.18;
 
     try {
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        if (useProxy) ...{
+          'Authorization': 'Bearer ${ApiConfig.elevenLabsApiKey}',
+          'Accept': 'application/json',
+        } else ...{
+          'xi-api-key': ApiConfig.elevenLabsApiKey,
+          'Accept': 'audio/mpeg',
+        },
+      };
+
+      final payload = <String, dynamic>{
+        'text': text,
+        'model_id': ApiConfig.elevenLabsModel,
+        if (useProxy) 'voice_id': voiceId,
+        'voice_settings': {
+          // Expressive, warm, genuinely concerned doctor tone
+          'stability': stability,
+          'similarity_boost': 0.84,
+          'style': style,
+          'use_speaker_boost': true,
+        },
+      };
+
       final response = await http
           .post(
             Uri.parse(ApiConfig.elevenLabsEndpoint(isMale)),
-            headers: {
-              'xi-api-key': ApiConfig.elevenLabsApiKey,
-              'Content-Type': 'application/json',
-              'Accept': 'audio/mpeg',
-            },
-            body: jsonEncode({
-              'text': text,
-              'model_id': ApiConfig.elevenLabsModel,
-              'voice_settings': {
-                // Stability: higher for clearer Hindi pronunciation
-                'stability': 0.7,
-                // Similarity boost: close to original voice
-                'similarity_boost': 0.80,
-                // Style: subtle expressiveness for warmth
-                'style': 0.25,
-                // Speaker boost for clarity
-                'use_speaker_boost': true,
-              },
-            }),
+            headers: headers,
+            body: jsonEncode(payload),
           )
           .timeout(_requestTimeout);
 
@@ -116,7 +263,32 @@ class ElevenLabsService {
       // ── Handle HTTP status codes ──
       switch (response.statusCode) {
         case 200:
-          final bytes = response.bodyBytes;
+          Uint8List bytes;
+          if (useProxy) {
+            final data = jsonDecode(response.body) as Map<String, dynamic>;
+            final directUrl =
+                (data['direct_url'] ?? data['audio_url'] ?? data['url'])
+                    as String?;
+            if (directUrl == null || directUrl.isEmpty) {
+              throw const ElevenLabsException(
+                ElevenLabsFailReason.emptyResponse,
+                'Proxy returned no direct_url for audio',
+              );
+            }
+            final audioResponse = await http
+                .get(Uri.parse(directUrl))
+                .timeout(_requestTimeout);
+            if (audioResponse.statusCode != 200) {
+              throw ElevenLabsException(
+                ElevenLabsFailReason.serverError,
+                'Failed to download audio from direct_url (HTTP ${audioResponse.statusCode})',
+              );
+            }
+            bytes = audioResponse.bodyBytes;
+          } else {
+            bytes = response.bodyBytes;
+          }
+
           if (bytes.isEmpty) {
             throw const ElevenLabsException(
               ElevenLabsFailReason.emptyResponse,
@@ -129,7 +301,7 @@ class ElevenLabsService {
 
           AppLogger.info(
             LogCategory.lifecycle,
-            '[VOICE] ElevenLabs success — voice=${isMale ? ApiConfig.elevenLabsMaleVoiceId : ApiConfig.elevenLabsFemaleVoiceId}, '
+            '[VOICE] ElevenLabs success — voice=$voiceId, '
             '${bytes.length} bytes, ${elapsed}ms',
           );
           return bytes;
@@ -141,10 +313,15 @@ class ElevenLabsService {
           );
 
         case 402:
-        case 429:
-          throw ElevenLabsException(
+          throw const ElevenLabsException(
             ElevenLabsFailReason.quotaExceeded,
-            'Quota exceeded or rate limited (${response.statusCode})',
+            'Quota exceeded (402)',
+          );
+
+        case 429:
+          throw const ElevenLabsException(
+            ElevenLabsFailReason.rateLimited,
+            'Rate limited (429)',
           );
 
         default:
@@ -178,5 +355,8 @@ class ElevenLabsService {
   }
 
   /// Clear the audio cache.
-  void clearCache() => _audioCache.clear();
+  void clearCache() {
+    _audioCache.clear();
+    _urlCache.clear();
+  }
 }

@@ -38,18 +38,18 @@ void main() {
 
     test('applies responsive prosody rate', () {
       final ssml = AzureTtsService.buildSsml('Test');
-      expect(ssml, contains('rate="-5%"'));
+      expect(ssml, contains('rate="-8%"'));
     });
 
     test('applies natural pitch', () {
       final ssml = AzureTtsService.buildSsml('Test');
-      expect(ssml, contains('pitch="0%"'));
+      expect(ssml, contains('pitch="+2%"'));
     });
 
-    test('uses chat expression style', () {
+    test('uses gentle expression style', () {
       final ssml = AzureTtsService.buildSsml('Test');
       expect(ssml, contains('mstts:express-as'));
-      expect(ssml, contains('style="chat"'));
+      expect(ssml, contains('style="gentle"'));
     });
 
     test('embeds text inside SSML structure', () {

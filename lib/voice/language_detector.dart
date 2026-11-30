@@ -25,12 +25,10 @@ class LanguageDetector {
     'suraksha', 'madad', 'bachao', 'khatara',
     'paisa', 'paise', 'rupaye', 'rupay',
     'khana', 'peena', 'sona', 'chalna',
-    'doctor', 'hospital', 'ambulance', // shared but common in Hindi context
     'kitna', 'kitni', 'kitne', 'koi', 'kuch',
     'abhi', 'aaj', 'kal', 'parso',
     'dekho', 'suno', 'bolo', 'jao', 'aao',
-    'ghar', 'phone', 'call', 'number',
-    'check', 'kijiye', 'karein',
+    'ghar', 'kijiye', 'karein',
   };
 
   /// Devanagari Unicode range: U+0900 to U+097F
@@ -84,11 +82,13 @@ class LanguageDetector {
   }
 
   /// Get the STT locale string for a detected language.
+  /// Use en_IN for English and mixed Hinglish so Android STT does not
+  /// transliterate English words into Devanagari.
   static String sttLocale(DetectedLanguage lang) {
     switch (lang) {
       case DetectedLanguage.hindi:
-      case DetectedLanguage.mixed:
         return 'hi_IN';
+      case DetectedLanguage.mixed:
       case DetectedLanguage.english:
         return 'en_IN';
     }

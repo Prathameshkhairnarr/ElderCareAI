@@ -476,10 +476,15 @@ class _VoiceAssistantCardState extends State<_VoiceAssistantCard>
             ),
           ],
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.72,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             Center(
               child: Container(
                 width: 40,
@@ -513,7 +518,9 @@ class _VoiceAssistantCardState extends State<_VoiceAssistantCard>
               ),
             ],
             const SizedBox(height: 12),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );

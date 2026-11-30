@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:health/health.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,6 +15,10 @@ class GoogleFitService extends ChangeNotifier {
   bool _healthConnectAvailable = false;
   bool _authRequested = false;
   int cachedSteps = 0;
+
+  /// Record types the user has actually granted. Health Connect grants are
+  /// per-record-type, so one missing permission must not block the rest.
+  final Set<HealthDataType> _grantedTypes = {};
   double cachedHeartRate = 0.0;
   double cachedSleep = 0.0;
   double? cachedBloodPressure;
@@ -83,50 +88,58 @@ class GoogleFitService extends ChangeNotifier {
       '[GOOGLE FIT] Connecting to Health Connect / Sensors...',
     );
     try {
-      try {
-        final types = [
-          HealthDataType.STEPS,
-          HealthDataType.HEART_RATE,
-          HealthDataType.SLEEP_ASLEEP,
-          HealthDataType.BLOOD_OXYGEN,
-          HealthDataType.BLOOD_PRESSURE_SYSTOLIC,
-          HealthDataType.BODY_TEMPERATURE,
-        ];
+      final types = [
+        HealthDataType.STEPS,
+        HealthDataType.HEART_RATE,
+        HealthDataType.SLEEP_ASLEEP,
+        HealthDataType.BLOOD_OXYGEN,
+        HealthDataType.BLOOD_PRESSURE_SYSTOLIC,
+        HealthDataType.BODY_TEMPERATURE,
+      ];
 
-        bool? hasPermissions;
+      if (requestAuth) {
         try {
-          hasPermissions = await Health().hasPermissions(types);
-        } catch (_) {}
-
-        if (hasPermissions == true || requestAuth) {
-          _authRequested = true;
-          _healthConnectAvailable = await Health().requestAuthorization(types);
-          if (_healthConnectAvailable) {
-            AppLogger.info(
-              LogCategory.lifecycle,
-              '[GOOGLE FIT] Health Connect active',
-            );
-            return true;
-          }
-        } else {
-          AppLogger.info(
+          await Health().requestAuthorization(types);
+        } on PlatformException catch (e) {
+          // A single undeclared/denied type throws for the whole request.
+          // Fall through and read whatever was actually granted.
+          AppLogger.warn(
             LogCategory.lifecycle,
-            '[GOOGLE FIT] Health Connect permissions not granted yet. Skipping silent request.',
+            '[GOOGLE FIT] Permission request incomplete: ${e.message}',
+          );
+        } catch (e) {
+          AppLogger.warn(
+            LogCategory.lifecycle,
+            '[GOOGLE FIT] Permission request failed: $e',
           );
         }
-      } catch (e) {
-        AppLogger.warn(
-          LogCategory.lifecycle,
-          '[GOOGLE FIT] Health Connect failed: $e',
-        );
       }
 
-      // Health Connect not available or permissions denied
+      // Verify per type instead of trusting requestAuthorization's result.
+      _grantedTypes.clear();
+      for (final type in types) {
+        try {
+          if (await Health().hasPermissions([type]) == true) {
+            _grantedTypes.add(type);
+          }
+        } catch (_) {}
+      }
+
+      _healthConnectAvailable = _grantedTypes.isNotEmpty;
+      _authRequested = _healthConnectAvailable;
+
+      if (_healthConnectAvailable) {
+        AppLogger.info(
+          LogCategory.lifecycle,
+          '[GOOGLE FIT] Health Connect active — granted: $_grantedTypes',
+        );
+        return true;
+      }
+
       AppLogger.info(
         LogCategory.lifecycle,
-        '[GOOGLE FIT] Health Connect not available',
+        '[GOOGLE FIT] No Health Connect record permissions granted yet.',
       );
-
       return false;
     } catch (e) {
       AppLogger.error(
@@ -143,7 +156,7 @@ class GoogleFitService extends ChangeNotifier {
 
   Future<int> getStepsToday() async {
     try {
-      if (_healthConnectAvailable) {
+      if (_grantedTypes.contains(HealthDataType.STEPS)) {
         final now = DateTime.now();
         final midnight = DateTime(now.year, now.month, now.day);
         
@@ -221,7 +234,7 @@ class GoogleFitService extends ChangeNotifier {
 
   Future<double?> getHeartRate() async {
     try {
-      if (_healthConnectAvailable) {
+      if (_grantedTypes.contains(HealthDataType.HEART_RATE)) {
         List<HealthDataPoint> data = await Health().getHealthDataFromTypes(
           startTime: DateTime.now().subtract(
             const Duration(days: 7),
@@ -290,7 +303,7 @@ class GoogleFitService extends ChangeNotifier {
     int daysBack = 7,
   }) async {
     try {
-      if (_healthConnectAvailable) {
+      if (_grantedTypes.contains(type)) {
         List<HealthDataPoint> data = await Health().getHealthDataFromTypes(
           startTime: DateTime.now().subtract(Duration(days: daysBack)),
           endTime: DateTime.now(),

@@ -11,6 +11,48 @@ class ApiConfig {
   static String get geminiEndpoint =>
       'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent?key=$geminiApiKey';
 
+  // ── FreeModel Configuration (Primary AI brain) ──
+  // One OpenAI-compatible key routing to frontier models.
+  // Monthly free quota: 1M tokens (resets every month) — keep chat usage lean.
+  static final String freeModelApiKey =
+      dotenv.env['FREEMODEL_API_KEY'] ?? '';
+
+  static const String freeModelBaseUrl = 'https://freemodel.in/v1';
+
+  /// SINGLE BRAIN MODEL — do not add model fallbacks here. Every FreeModel
+  /// request must hit exactly this model so the shared monthly quota stays
+  /// predictable and no other provider gets billed.
+  ///
+  /// `claude-haiku-5.5` is on FreeModel's free-token list, is multimodal
+  /// (prescription photos), and answers in ~1.5–2.5s — the fastest of the
+  /// free models we tested. `gemini-3.7-flash` is NOT free (HTTP 403
+  /// "needs a paid plan"), so never use it here.
+  static final String freeModelModel =
+      dotenv.env['FREEMODEL_MODEL'] ?? 'claude-haiku-5.5';
+
+  // ── Token-lean defaults ──────────────────────────────────
+  // Replies are spoken aloud, so short answers are better anyway.
+  /// Hard cap on generated tokens per voice reply (medium 2-3 Devanagari/English sentences).
+  static const int freeModelMaxOutputTokens = 140;
+
+  /// Hard cap on generated tokens for the child companion brain.
+  static const int freeModelChildMaxOutputTokens = 120;
+
+  /// Only the most recent turns are sent back to the model.
+  static const int freeModelHistoryTurns = 2;
+
+  /// Characters kept per history line (guard against rambling turns).
+  static const int freeModelHistoryLineChars = 160;
+
+  /// Soft monthly spend ceiling. The real FreeModel cap is 1,000,000 tokens;
+  /// staying under 850K leaves ~15% headroom for estimation error.
+  static const int freeModelMonthlySoftLimit = 850000;
+
+  static bool get isFreeModelEnabled =>
+      freeModelApiKey.isNotEmpty && freeModelApiKey.startsWith('fm_');
+
+  static String get freeModelEndpoint => '$freeModelBaseUrl/chat/completions';
+
   // ── Azure OpenAI Configuration (Used globally by Ai Doctor) ──
   static final String azureOpenAiKey = dotenv.env['AZURE_OPENAI_KEY'] ?? '';
 
@@ -93,8 +135,15 @@ class ApiConfig {
   // ── ElevenLabs TTS Configuration ──
   static final String elevenLabsApiKey = dotenv.env['ELEVENLABS_API_KEY'] ?? '';
 
-  // Voice ID — Charlotte: warm, sweet female voice for Hindi + English.
-  static const String elevenLabsFemaleVoiceId = 'XB0fDUnXU5powFXDhCwa';
+  static final String elevenLabsBaseUrl =
+      (dotenv.env['ELEVENLABS_BASE_URL'] ?? '').trim().isNotEmpty
+          ? dotenv.env['ELEVENLABS_BASE_URL']!.trim().replaceAll(RegExp(r'/+$'), '')
+          : (elevenLabsApiKey.startsWith('elk_live_')
+              ? 'https://elevenlabsofficial.com'
+              : 'https://api.elevenlabs.io');
+
+  // Voice ID — Simran: soft, calm, natural Indian female voice for Hindi + English.
+  static const String elevenLabsFemaleVoiceId = 'EL:TRnaQb7q41oL7sV0w6Bu';
   
   // Voice ID — Charlie: casual, natural, conversational male voice.
   static const String elevenLabsMaleVoiceId = 'IKne3meq5aSn9XLyUdCD';
@@ -102,12 +151,24 @@ class ApiConfig {
   // Model: multilingual v2 supports Hindi + English natively.
   static const String elevenLabsModel = 'eleven_multilingual_v2';
 
-  /// Whether ElevenLabs is configured with a real API key.
-  static bool get isElevenLabsEnabled => elevenLabsApiKey.isNotEmpty;
+  /// Whether we are using the elevenlabsofficial.com Bearer-auth proxy (`elk_live_...`).
+  static bool get isElevenLabsProxy =>
+      elevenLabsApiKey.startsWith('elk_live_') ||
+      elevenLabsBaseUrl.contains('elevenlabsofficial.com');
+
+  /// Whether ElevenLabs is configured with a valid API key (`sk_...` or `elk_live_...`).
+  static bool get isElevenLabsEnabled =>
+      (elevenLabsApiKey.startsWith('sk_') ||
+          elevenLabsApiKey.startsWith('elk_live_')) &&
+      elevenLabsApiKey.length > 20;
 
   /// ElevenLabs TTS endpoint.
   static String elevenLabsEndpoint(bool isMale) {
-    final voiceId = isMale ? elevenLabsMaleVoiceId : elevenLabsFemaleVoiceId;
+    if (isElevenLabsProxy) {
+      return '$elevenLabsBaseUrl/v1/tts';
+    }
+    final rawId = isMale ? elevenLabsMaleVoiceId : elevenLabsFemaleVoiceId;
+    final voiceId = rawId.startsWith('EL:') ? rawId.substring(3) : rawId;
     return 'https://api.elevenlabs.io/v1/text-to-speech/$voiceId?optimize_streaming_latency=3';
   }
 
