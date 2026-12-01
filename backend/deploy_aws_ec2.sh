@@ -90,7 +90,9 @@ pip install -r requirements.txt
 
 cat > "${APP_DIR}/backend/.env" <<EOF
 DATABASE_URL=postgresql://eldercare_user:${LOCAL_DB_PASS}@localhost:5432/eldercare
-JWT_SECRET=${JWT_SECRET}
+SECRET_KEY=${JWT_SECRET}
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=1440
 EOF
 chmod 600 "${APP_DIR}/backend/.env"
 
