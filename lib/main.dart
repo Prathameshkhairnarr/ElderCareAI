@@ -7,7 +7,9 @@ import 'services/emergency_service.dart';
 import 'services/settings_service.dart';
 import 'services/background_service.dart';
 import 'services/sms_listener_service.dart';
+import 'services/sms_intelligence/sms_intelligence.dart';
 import 'services/shake_detector_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'services/risk_score_provider.dart';
 import 'services/app_logger.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -83,6 +85,20 @@ void main() {
           ].request();
         } catch (e) {
           AppLogger.warn(LogCategory.lifecycle, 'Master permission request error: $e');
+        }
+
+        // Load the verified-sender list before the listener starts, so the
+        // first SMS of the session is judged with full sender identity
+        // rather than the small hardcoded fallback set.
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await SmsIntelligence.warmUp(
+            promotedHeaders:
+                (prefs.getStringList('user_promoted_dlt_headers') ?? []).toSet(),
+          );
+          AppLogger.info(LogCategory.sms, 'SMS intelligence warmed up');
+        } catch (e) {
+          AppLogger.warn(LogCategory.sms, 'SMS intelligence warm-up failed: $e');
         }
 
         try {

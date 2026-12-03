@@ -10,6 +10,7 @@ from database.engine import get_db
 from database.models import User, Guardian, Alert, SosLog, RiskState
 from schemas import guardian_schemas, schemas
 from services.auth_service import get_current_user
+from services.risk_service import get_current_risk
 from utils.phone_utils import normalize_phone
 
 router = APIRouter(tags=["Guardian"])
@@ -157,11 +158,23 @@ def get_guardian_dashboard(
         if not elder:
             continue
 
-        # Get Risk Score
-        risk_score = 0
-        if elder.risk_state:
-            risk_score = elder.risk_state.current_score
-        
+        # Get Risk Score — through the same accessor the elder's own /risk
+        # endpoint uses.
+        #
+        # This used to read `elder.risk_state.current_score` straight off the
+        # column, which bypasses _apply_decay(). RiskState.current_score is
+        # only ever written when a threat is recorded, and decay happens at
+        # read time, so the guardian dashboard showed a score that had never
+        # decayed: an elder who got one scam SMS weeks ago still looked
+        # actively at risk, and the number disagreed with what the elder saw
+        # in their own app.
+        #
+        # The client tried to compensate by POSTing its locally decayed score
+        # to /risk/sync — an endpoint that does not exist, so every one of
+        # those calls 404'd and the workaround never did anything.
+        risk_score = get_current_risk(elder.id, db)["score"]
+
+
         # Get Last SOS
         last_sos_log = (
             db.query(SosLog)

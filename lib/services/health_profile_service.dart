@@ -149,9 +149,31 @@ class HealthProfileService extends ChangeNotifier {
         lastUpdated: DateTime.now(),
       );
 
+      // Log which fields are present, never their values.
+      //
+      // This used to log the whole profile JSON: date of birth, blood
+      // group, medical conditions, the emergency contact's phone number
+      // and the home address, in plaintext. AppLogger prints inside an
+      // assert so release builds strip it, but debug builds run on real
+      // phones and logcat ends up in bug reports and `adb` dumps — and
+      // medical conditions are health data about an elder, not a
+      // debugging convenience. Field names answer every diagnostic
+      // question the values did.
+      final populated = _profile
+          .toJson()
+          .entries
+          .where((e) {
+            final v = e.value;
+            if (v == null) return false;
+            if (v is String) return v.trim().isNotEmpty;
+            return true;
+          })
+          .map((e) => e.key)
+          .toList();
       AppLogger.info(
         LogCategory.lifecycle,
-        '[HEALTH] Saving profile "$_activeProfileId" → ${_profile.toJson()}',
+        '[HEALTH] Saving profile "$_activeProfileId" — '
+        '${populated.length} field(s) set: ${populated.join(", ")}',
       );
 
       final prefs = await SharedPreferences.getInstance();

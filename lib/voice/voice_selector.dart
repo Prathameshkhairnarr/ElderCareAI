@@ -53,36 +53,37 @@ class VoiceSelector {
           )
           .toList();
 
-      AppLogger.info(
-        LogCategory.lifecycle,
-        '[VOICE] Found ${voices.length} TTS voices, scoring for best match',
-      );
-
-      // Log first 20 voices for debugging
-      for (int i = 0; i < voices.length && i < 20; i++) {
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[VOICE]   [$i] name=${voices[i]['name']}, locale=${voices[i]['locale']}',
-        );
-      }
-      if (voices.length > 20) {
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[VOICE]   ... and ${voices.length - 20} more voices',
-        );
-      }
-
       // ── Score every voice and pick the highest ──
       Map<String, String>? bestVoice;
       int bestScore = -1;
 
+      final scored = <({Map<String, String> voice, int score})>[];
       for (final voice in voices) {
         final score = _scoreVoice(voice);
+        scored.add((voice: voice, score: score));
         if (score > bestScore) {
           bestScore = score;
           bestVoice = voice;
         }
       }
+
+      // Log the runners-up, not the first 20 in device order.
+      //
+      // This used to dump 20 arbitrary voices plus a summary line on every
+      // initialisation: 21 entries, a tenth of AppLogger's 200-entry
+      // circular buffer, and none of them chosen for relevance. On a
+      // device with 473 installed voices it pushed genuine SMS and risk
+      // diagnostics out of the buffer. The top few by score are what
+      // actually answer "why was this voice picked?".
+      scored.sort((a, b) => b.score.compareTo(a.score));
+      final shortlist = scored
+          .take(5)
+          .map((e) => '${e.voice['name']}/${e.voice['locale']}=${e.score}')
+          .join(', ');
+      AppLogger.info(
+        LogCategory.lifecycle,
+        '[VOICE] Scored ${voices.length} TTS voices — top: $shortlist',
+      );
 
       if (bestVoice != null) {
         _cachedVoice = bestVoice;

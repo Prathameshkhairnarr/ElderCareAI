@@ -4,6 +4,7 @@ SQLAlchemy ORM models for ElderCare AI.
 from datetime import datetime, timezone
 from sqlalchemy import (
     Column, Integer, String, Boolean, Float, Text, DateTime, ForeignKey,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship as sqlalchemy_relationship
 from database.engine import Base
@@ -204,11 +205,19 @@ class ProcessedMessage(Base):
     """
     Idempotency tracking for local SMS risk evaluation.
     Stores the hash of messages to prevent duplicate score inflations.
+
+    Uniqueness is (user_id, msg_hash), NOT msg_hash alone. A global unique
+    hash meant one user receiving a mass-blasted scam locked every other
+    user out of being protected from the same text.
     """
     __tablename__ = "processed_messages"
+    __table_args__ = (
+        UniqueConstraint("user_id", "msg_hash", name="uq_processed_user_hash"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    msg_hash = Column(String(64), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
+    msg_hash = Column(String(64), index=True, nullable=False)
     label = Column(String(20), nullable=False)
     created_at = Column(DateTime, default=_utcnow)
 

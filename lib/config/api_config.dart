@@ -1,21 +1,77 @@
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
+/// Endpoint and credential configuration.
+///
+/// ─── Why every value here is a getter reading through [_env] ───
+///
+/// `dotenv.env` THROWS `NotInitializedError` when `dotenv.load()` has not
+/// run. That is not a hypothetical: `load()` is called once in `main()`, on
+/// the main isolate, and the app also runs code on a second isolate — the
+/// `flutter_background_service` entry point that processes incoming SMS.
+/// That isolate has its own memory and its own (unloaded) dotenv, so any
+/// key read there used to throw.
+///
+/// The crash path was: a scam SMS arrives while the app is killed →
+/// background isolate → processSms → VoiceAlertService.speakAlert →
+/// VoiceEngine.initialize → ElevenLabsService.isConfigured →
+/// ApiConfig.elevenLabsApiKey → NotInitializedError. There is no
+/// `runZonedGuarded` on that isolate, so the error went unhandled and could
+/// take the service down at precisely the moment protection was needed.
+///
+/// These were also `static final` fields, which Dart initialises lazily and
+/// then caches. A field first touched before `load()` finished kept its
+/// empty value for the rest of the process, so a late-loading .env silently
+/// disabled a provider. Getters re-read the map each time; the cost is one
+/// hash lookup.
+///
+/// Missing configuration must degrade, never throw: every `isXEnabled` flag
+/// simply reports false, and callers already handle a disabled provider.
 class ApiConfig {
+  ApiConfig._();
+
   static const String baseUrl = 'https://eldercareai-1.onrender.com';
 
+  /// Read a key from the environment, tolerating an unloaded dotenv.
+  ///
+  /// Returns [fallback] when dotenv was never loaded, when the key is
+  /// absent, or when the value is blank.
+  static String _env(String key, [String fallback = '']) {
+    try {
+      final raw = dotenv.env[key];
+      if (raw == null) return fallback;
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? fallback : trimmed;
+    } on Object {
+      // NotInitializedError, or anything else dotenv decides to throw.
+      // A configuration lookup must never be able to crash a caller.
+      return fallback;
+    }
+  }
+
+  /// Whether the .env file has been loaded in this isolate. Useful for
+  /// diagnostics — callers should not need to branch on it.
+  static bool get isEnvLoaded {
+    try {
+      return dotenv.isInitialized && dotenv.env.isNotEmpty;
+    } on Object {
+      return false;
+    }
+  }
+
   // ── Gemini AI Configuration ──
-  static final String geminiApiKey = dotenv.env['GEMINI_API_KEY'] ?? '';
+  static String get geminiApiKey => _env('GEMINI_API_KEY');
 
   static const String geminiModel = 'gemini-3.5-flash';
 
   static String get geminiEndpoint =>
       'https://generativelanguage.googleapis.com/v1beta/models/$geminiModel:generateContent?key=$geminiApiKey';
 
+  static bool get isGeminiEnabled => geminiApiKey.isNotEmpty;
+
   // ── FreeModel Configuration (Primary AI brain) ──
   // One OpenAI-compatible key routing to frontier models.
   // Monthly free quota: 1M tokens (resets every month) — keep chat usage lean.
-  static final String freeModelApiKey =
-      dotenv.env['FREEMODEL_API_KEY'] ?? '';
+  static String get freeModelApiKey => _env('FREEMODEL_API_KEY');
 
   static const String freeModelBaseUrl = 'https://freemodel.in/v1';
 
@@ -27,8 +83,8 @@ class ApiConfig {
   /// (prescription photos), and answers in ~1.5–2.5s — the fastest of the
   /// free models we tested. `gemini-3.7-flash` is NOT free (HTTP 403
   /// "needs a paid plan"), so never use it here.
-  static final String freeModelModel =
-      dotenv.env['FREEMODEL_MODEL'] ?? 'claude-haiku-5.5';
+  static String get freeModelModel =>
+      _env('FREEMODEL_MODEL', 'claude-haiku-5.5');
 
   // ── Token-lean defaults ──────────────────────────────────
   // Replies are spoken aloud, so short answers are better anyway.
@@ -54,19 +110,18 @@ class ApiConfig {
   static String get freeModelEndpoint => '$freeModelBaseUrl/chat/completions';
 
   // ── Azure OpenAI Configuration (Used globally by Ai Doctor) ──
-  static final String azureOpenAiKey = dotenv.env['AZURE_OPENAI_KEY'] ?? '';
+  static String get azureOpenAiKey => _env('AZURE_OPENAI_KEY');
 
   // ── Standalone GitHub Vision Token (Used explicitly by Prescription Reader) ──
-  static final String visionGithubToken = dotenv.env['VISION_GITHUB_TOKEN'] ?? '';
+  static String get visionGithubToken => _env('VISION_GITHUB_TOKEN');
 
-  static final String azureOpenAiResource =
-      dotenv.env['AZURE_OPENAI_RESOURCE'] ?? '';
+  static String get azureOpenAiResource => _env('AZURE_OPENAI_RESOURCE');
 
-  static final String azureOpenAiDeployment =
-      dotenv.env['AZURE_OPENAI_DEPLOYMENT'] ?? 'eldercare-gpt';
+  static String get azureOpenAiDeployment =>
+      _env('AZURE_OPENAI_DEPLOYMENT', 'eldercare-gpt');
 
-  static final String azureOpenAiApiVersion =
-      dotenv.env['AZURE_OPENAI_API_VERSION'] ?? '2024-02-15-preview';
+  static String get azureOpenAiApiVersion =>
+      _env('AZURE_OPENAI_API_VERSION', '2024-02-15-preview');
 
   /// Whether Azure OpenAI is configured with a real key.
   static bool get isAzureOpenAiEnabled =>
@@ -74,8 +129,8 @@ class ApiConfig {
 
   /// Azure OpenAI chat completions endpoint.
   static String get azureOpenAiEndpoint {
-    if (azureOpenAiKey.startsWith('ghp_') ||
-        azureOpenAiKey.startsWith('github_pat_')) {
+    final key = azureOpenAiKey;
+    if (key.startsWith('ghp_') || key.startsWith('github_pat_')) {
       return 'https://models.github.ai/inference/chat/completions';
     }
     return 'https://$azureOpenAiResource.openai.azure.com/openai/deployments/'
@@ -99,11 +154,9 @@ class ApiConfig {
   static bool get isEdgeTtsEnabled => true;
 
   // ── Legacy Azure Speech Service Configuration (DEPRECATED — replaced by Edge TTS) ──
-  static final String azureSubscriptionKey =
-      dotenv.env['AZURE_SPEECH_KEY'] ?? '';
+  static String get azureSubscriptionKey => _env('AZURE_SPEECH_KEY');
 
-  static final String azureRegion =
-      dotenv.env['AZURE_REGION'] ?? 'centralindia';
+  static String get azureRegion => _env('AZURE_REGION', 'centralindia');
 
   static const String azureVoiceName = 'hi-IN-SwaraNeural';
 
@@ -121,7 +174,7 @@ class ApiConfig {
       'https://$azureRegion.tts.speech.microsoft.com/cognitiveservices/v1';
 
   // ── Google Cloud TTS Configuration ──
-  static final String googleTtsApiKey = dotenv.env['GOOGLE_TTS_API_KEY'] ?? '';
+  static String get googleTtsApiKey => _env('GOOGLE_TTS_API_KEY');
 
   static const String googleTtsEndpoint =
       'https://texttospeech.googleapis.com/v1/text:synthesize';
@@ -133,18 +186,21 @@ class ApiConfig {
   static const String googleVoiceName = 'hi-IN-Neural2-A';
 
   // ── ElevenLabs TTS Configuration ──
-  static final String elevenLabsApiKey = dotenv.env['ELEVENLABS_API_KEY'] ?? '';
+  static String get elevenLabsApiKey => _env('ELEVENLABS_API_KEY');
 
-  static final String elevenLabsBaseUrl =
-      (dotenv.env['ELEVENLABS_BASE_URL'] ?? '').trim().isNotEmpty
-          ? dotenv.env['ELEVENLABS_BASE_URL']!.trim().replaceAll(RegExp(r'/+$'), '')
-          : (elevenLabsApiKey.startsWith('elk_live_')
-              ? 'https://elevenlabsofficial.com'
-              : 'https://api.elevenlabs.io');
+  static String get elevenLabsBaseUrl {
+    final configured = _env('ELEVENLABS_BASE_URL');
+    if (configured.isNotEmpty) {
+      return configured.replaceAll(RegExp(r'/+$'), '');
+    }
+    return elevenLabsApiKey.startsWith('elk_live_')
+        ? 'https://elevenlabsofficial.com'
+        : 'https://api.elevenlabs.io';
+  }
 
   // Voice ID — Simran: soft, calm, natural Indian female voice for Hindi + English.
   static const String elevenLabsFemaleVoiceId = 'EL:TRnaQb7q41oL7sV0w6Bu';
-  
+
   // Voice ID — Charlie: casual, natural, conversational male voice.
   static const String elevenLabsMaleVoiceId = 'IKne3meq5aSn9XLyUdCD';
 
@@ -157,10 +213,11 @@ class ApiConfig {
       elevenLabsBaseUrl.contains('elevenlabsofficial.com');
 
   /// Whether ElevenLabs is configured with a valid API key (`sk_...` or `elk_live_...`).
-  static bool get isElevenLabsEnabled =>
-      (elevenLabsApiKey.startsWith('sk_') ||
-          elevenLabsApiKey.startsWith('elk_live_')) &&
-      elevenLabsApiKey.length > 20;
+  static bool get isElevenLabsEnabled {
+    final key = elevenLabsApiKey;
+    return (key.startsWith('sk_') || key.startsWith('elk_live_')) &&
+        key.length > 20;
+  }
 
   /// ElevenLabs TTS endpoint.
   static String elevenLabsEndpoint(bool isMale) {
@@ -173,8 +230,7 @@ class ApiConfig {
   }
 
   // ── APILayer Number Verification API ──
-  static final String abstractPhoneApiKey =
-      dotenv.env['APILAYER_API_KEY'] ?? '';
+  static String get abstractPhoneApiKey => _env('APILAYER_API_KEY');
 
   /// Whether APILayer Number Verification API is configured.
   static bool get isAbstractPhoneEnabled => abstractPhoneApiKey.isNotEmpty;

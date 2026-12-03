@@ -118,27 +118,17 @@ class ApiService {
     }
   }
 
-  /// Push the elder's local (decayed) risk score to backend
-  /// so guardians see the real-time score via /guardian/dashboard.
-  Future<bool> syncRiskScore({
-    required int score,
-    required int activeThreats,
-  }) async {
-    try {
-      final result = await _http.post(
-        Uri.parse('$_baseUrl/risk/sync'),
-        headers: _headers,
-        body: jsonEncode({
-          'score': score,
-          'active_threats': activeThreats,
-        }),
-      );
-      return result.isSuccess;
-    } catch (e) {
-      AppLogger.warn(LogCategory.risk, 'syncRiskScore error: $e');
-      return false;
-    }
-  }
+  // syncRiskScore() removed.
+  //
+  // It POSTed to /risk/sync, which the backend never defined — every call
+  // returned 404 and failed silently. Its purpose, "so guardians see the
+  // real-time score", is now served properly: the guardian dashboard reads
+  // the score through get_current_risk(), which applies decay, instead of
+  // reading RiskState.current_score off the column.
+  //
+  // See routers/guardian.py and RiskScoreProvider.onThreatEvent for why
+  // pushing the client's score would be wrong anyway: client and server
+  // scores are computed on different scales and cannot be reconciled.
 
   // ── SMS Analysis ─────────────────────────────────────
   Future<SmsModel?> analyzeSms(String message) async {
