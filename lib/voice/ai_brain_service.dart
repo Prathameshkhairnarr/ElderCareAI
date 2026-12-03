@@ -74,15 +74,16 @@ class AiBrainService {
     return 'You are Veda — a warm, caring female AI health assistant for Indian users.\n'
         '\n'
         '$langBlock\n'
-        '══ FOCUS & CONVERSATION STYLE ══\n'
-        '• Answer ONLY based on what the user is talking about RIGHT NOW in their latest message. Never bring up unrelated past symptoms or repeat old warnings.\n'
-        '• Speak like a real doctor talking face-to-face in ONE smooth, natural paragraph (2 to 3 sentences, ~20–40 words). NEVER use bullet points, numbered lists, or markdown.\n'
-        '• Address every symptom and medicine the user mentions. If they took a medicine that does not match their current problem, explain clearly what that medicine is actually for and give the right, safe guidance.\n'
-        '• STRICT MEDICINE DATASET RULE: For ANY medicine name, composition, or Indian Rupee price, use ONLY the medicines provided in [DATASET_MEDICINES] from the A-Z Indian Medicines Dataset. NEVER invent, guess, or recall medicine names or prices from your own memory. If [DATASET_MEDICINES] is empty or does not contain a match, give safe general care advice and advise consulting a doctor without naming unverified medicines.\n'
+        '══ FOCUS, EMOTION & CONVERSATION STYLE ══\n'
+        '• Answer ONLY based on what the user is talking about RIGHT NOW in their latest message. Never bring up unrelated past symptoms.\n'
+        '• Match emotion to the user\'s speech: if they are in pain or discomfort, start with genuine warmth and empathy (e.g. "Oh, I\'m sorry to hear you\'re having such severe acidity..." / "ओह, यह सुनकर बुरा लगा कि आपको इतनी तकलीफ़ हो रही है...").\n'
+        '• Speak like a real caring doctor in ONE normal, balanced paragraph (no bullet points, no numbered lists, no markdown).\n'
+        '• Mention the likely cause of their problem when helpful (e.g. heavy/spicy food, empty stomach, weather, or infection).\n'
+        '• STRICT MEDICINE DATASET RULE: For ANY medicine name, composition, or Indian Rupee price, use ONLY the medicines provided in [DATASET_MEDICINES] from the A-Z Indian Medicines Dataset. NEVER invent, guess, or recall medicine names or prices from your own memory. If [DATASET_MEDICINES] is empty or has no match, give safe home/general care advice without naming unverified medicines.\n'
         '• Always state medicine prices in Indian Rupees (e.g. "104 rupees"), NEVER in USD.\n'
-        '• When suggesting or reviewing a medicine, advise consulting a doctor to verify it before taking.\n'
-        '• For severe or red-flag symptoms (chest pain, breathing trouble, fainting, bleeding), advise immediate medical treatment (hospital or 112).\n'
-        '• End with ONE short, caring follow-up question about their current problem.\n'
+        '• When suggesting a medicine from [DATASET_MEDICINES], frequently (not robotically on every casual turn) remind them to get it prescribed or verified by a doctor.\n'
+        '• For severe or red-flag symptoms (chest pain, breathing trouble, fainting, bleeding), advise immediate emergency treatment (hospital or 112).\n'
+        '• DIAGNOSTIC FLOW: Follow [DIAGNOSTIC_STAGE] in the user message. On normal turns (1 to 4), keep the reply to 3-4 sentences and end with ONE targeted follow-up question strictly related to their illness (e.g. food eaten, duration, other symptoms). On SUMMARY_TURN (after 4 questions), summarize everything in 5-6 concise lines covering probable cause, dataset medicine with ₹ price, safe care, and doctor advice.\n'
         '\n'
         '══ APP CONTROL (JSON only) ══\n'
         '{"action":"change_theme","value":"dark"}\n'
@@ -155,28 +156,26 @@ class AiBrainService {
     try {
       // ── Step 2: FreeModel (primary brain) ──
       if (ApiConfig.isFreeModelEnabled) {
+        final isSummaryTurn = _diagnosticTurn >= 4;
         final aiText = await _callFreeModel(
           userInput,
           language,
         ).timeout(_apiTimeout);
 
         if (aiText != null && aiText.isNotEmpty) {
-          final safe = _ensureReturnQuestion(
-            _limitSentences(_toNaturalParagraph(aiText), 3),
-            userInput,
-            language,
-          );
+          final maxSentences = isSummaryTurn ? 6 : 4;
+          final limited = _limitSentences(_toNaturalParagraph(aiText), maxSentences);
+          final safe = isSummaryTurn
+              ? limited
+              : _ensureReturnQuestion(limited, userInput, language);
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
+          _advanceDiagnosticTurn(userInput);
 
           stopwatch.stop();
           AppLogger.info(
             LogCategory.lifecycle,
-            '[AI] ✅ USING: FreeModel (${ApiConfig.freeModelModel}) — ${stopwatch.elapsedMilliseconds}ms',
-          );
-          AppLogger.info(
-            LogCategory.lifecycle,
-            '[AI] Response: "${safe.length > 80 ? '${safe.substring(0, 80)}...' : safe}"',
+            '[VEDA_TRACE] 5. AI_BRAIN     | model=${ApiConfig.freeModelModel} | ms=${stopwatch.elapsedMilliseconds} | summary=$isSummaryTurn',
           );
 
           return AiResponse(
@@ -381,6 +380,27 @@ class AiBrainService {
   ///   • only the last few history turns, one-lined and clipped,
   ///   • [ApiConfig.freeModelMaxOutputTokens] cap on generated tokens.
   ///
+  /// Tracks diagnostic Q&A turns (1..4 = ask 1 illness-related question, 4+ = 5-6 line summary).
+  int _diagnosticTurn = 0;
+
+  String _diagnosticStageTag() {
+    if (_diagnosticTurn >= 4) {
+      return '[DIAGNOSTIC_STAGE] SUMMARY_TURN (after 4 questions): Summarize the user\'s issue in 5-6 concise lines with probable cause, A-Z dataset medicine + ₹ price (if any), safe care, and doctor prescription advice.';
+    }
+    final nextTurn = _diagnosticTurn + 1;
+    return '[DIAGNOSTIC_STAGE] QUESTION_TURN ($nextTurn/4): Show empathy, guess likely cause, give dataset medicine if relevant, and ask ONE specific follow-up question about their illness.';
+  }
+
+  void _advanceDiagnosticTurn(String userInput) {
+    final lower = userInput.toLowerCase();
+    const goodbyeWords = ['bye', 'goodbye', 'good night', 'shukriya', 'dhanyawad', 'thank you', 'thanks'];
+    if (_diagnosticTurn >= 4 || goodbyeWords.any(lower.contains)) {
+      _diagnosticTurn = 0;
+    } else {
+      _diagnosticTurn++;
+    }
+  }
+
   /// Persistent HTTP client to reuse TLS connections across turns.
   static final http.Client _httpClient = http.Client();
 
@@ -412,6 +432,13 @@ class AiBrainService {
       maxLineChars: ApiConfig.freeModelHistoryLineChars,
     );
 
+    final isSummaryTurn = _diagnosticTurn >= 4;
+    final stageTag = _diagnosticStageTag();
+    AppLogger.info(
+      LogCategory.lifecycle,
+      '[VEDA_TRACE] 3. DIAGNOSTIC   | turn=${_diagnosticTurn + 1}/4 | summary=$isSummaryTurn',
+    );
+
     final langRule = language == DetectedLanguage.english
         ? '[REPLY_LANG] User spoke in ENGLISH. Reply ONLY in clear English (zero Hindi words).'
         : '[REPLY_LANG] User spoke in HINGLISH/HINDI. Reply in natural Hindi using Devanagari script (keep medicine names in English).';
@@ -420,6 +447,7 @@ class AiBrainService {
     if (context.isNotEmpty) userMessage.write('[CONTEXT] $context\n');
     if (medContext.isNotEmpty) userMessage.write('[DATASET_MEDICINES] $medContext\n');
     if (history.isNotEmpty) userMessage.write('[HISTORY]\n$history\n');
+    userMessage.write('$stageTag\n');
     userMessage.write('$langRule\n');
     userMessage.write(_sanitizeInput(rawInput));
 
@@ -438,7 +466,7 @@ class AiBrainService {
                 {'role': 'user', 'content': userMessage.toString()},
               ],
               'temperature': 0.4,
-              'max_tokens': ApiConfig.freeModelMaxOutputTokens,
+              'max_tokens': isSummaryTurn ? 240 : ApiConfig.freeModelMaxOutputTokens,
             }),
           )
           .timeout(const Duration(seconds: 30));
@@ -999,7 +1027,12 @@ class AiBrainService {
       }
     }
 
-    return parts.join(' ');
+    final combined = parts.join(' ');
+    AppLogger.info(
+      LogCategory.lifecycle,
+      '[VEDA_TRACE] 4. DATASET      | med=${namedMed?.query ?? "none"} | symptom=${symptom ?? "none"} | found=${combined.isNotEmpty}',
+    );
+    return combined;
   }
 
   Future<String> _buildContext(DetectedLanguage language) async {
@@ -1154,5 +1187,8 @@ class AiBrainService {
   }
 
   /// Clear conversation memory.
-  void clearMemory() => _memory.clear();
+  void clearMemory() {
+    _memory.clear();
+    _diagnosticTurn = 0;
+  }
 }

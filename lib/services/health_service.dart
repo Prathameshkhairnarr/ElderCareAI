@@ -140,6 +140,11 @@ class HealthService {
         final now = DateTime.now();
         final midnight = DateTime(now.year, now.month, now.day);
 
+        try {
+          final aggregated = await _health.getTotalStepsInInterval(midnight, now);
+          if (aggregated != null && aggregated > 0) return aggregated;
+        } catch (_) {}
+
         List<HealthDataPoint> stepData = await _health.getHealthDataFromTypes(
           startTime: midnight,
           endTime: now,

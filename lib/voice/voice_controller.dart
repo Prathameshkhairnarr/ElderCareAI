@@ -350,7 +350,7 @@ class VoiceController extends ChangeNotifier {
 
     AppLogger.info(
       LogCategory.lifecycle,
-      '[VOICE] Detected language: ${detected.name}, TTS locale: $ttsLocale',
+      '[VEDA_TRACE] 2. LANG_DETECT  | lang=${detected.name} | tts=$ttsLocale | input="$text"',
     );
 
     // ── Step 0: Emergency detection (highest priority) ──
@@ -454,8 +454,7 @@ class VoiceController extends ChangeNotifier {
 
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] Response (${aiResponse.source}): '
-        '"${_response.length > 60 ? '${_response.substring(0, 60)}...' : _response}"',
+        '[VEDA_TRACE] 5. AI_RESPONSE  | source=${aiResponse.source} | emotion=${aiResponse.emotion.name} | reply="$_response"',
       );
 
       // ── Check if response is a JSON action ──
@@ -609,15 +608,18 @@ class VoiceController extends ChangeNotifier {
     return false;
   }
 
-  /// Strip wake word prefix from transcript.
+  /// Strip wake word prefix AND any background chatter before the wake word
+  /// (e.g. "noise hey veda mujhe bukhar hai" → "mujhe bukhar hai").
   String _stripWakeWordPrefix(String text) {
     final lower = text.toLowerCase().trim();
     for (final prefix in _wakeWordPrefixes) {
-      if (lower.startsWith(prefix)) {
-        final stripped = text.substring(prefix.length).trim();
-        if (stripped.isNotEmpty) {
-          AppLogger.info(LogCategory.lifecycle, '[VOICE] Stripped wake word: "$prefix" → "$stripped"');
-        }
+      final idx = lower.indexOf(prefix);
+      if (idx != -1) {
+        final stripped = text.substring(idx + prefix.length).trim();
+        AppLogger.info(
+          LogCategory.lifecycle,
+          '[VEDA_TRACE] 1. WAKE_HANDOFF | phrase="$prefix" | user_speech="$stripped"',
+        );
         return stripped;
       }
     }

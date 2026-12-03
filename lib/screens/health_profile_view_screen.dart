@@ -5,6 +5,7 @@ import '../models/medication.dart';
 import '../services/api_service.dart';
 import '../services/health_profile_service.dart';
 import '../services/app_logger.dart';
+import '../services/google_fit_service.dart';
 import '../services/health_service.dart';
 
 /// Unified Health tab — merges Health Monitor vitals + My Health profile
@@ -174,6 +175,19 @@ class _HealthProfileViewScreenState extends State<HealthProfileViewScreen> {
             _updateVital('bp', summary['bp']);
             _updateVital('sleep', summary['sleep']);
             _updateVital('temperature', summary['temperature']);
+          }
+          // Fallback to live GoogleFitService / HealthService steps if backend has 0
+          if (_vitals['steps']!.value <= 0) {
+            final fit = GoogleFitService();
+            await fit.init();
+            var liveSteps = await fit.getStepsToday();
+            if (liveSteps <= 0) {
+              await _healthService.initialize();
+              liveSteps = await _healthService.getStepsToday();
+            }
+            if (liveSteps > 0 && mounted) {
+              _vitals['steps']!.value = liveSteps.toDouble();
+            }
           }
           if (scoreData != null && summary == null) {
             _healthScore = scoreData['score'] ?? 80;

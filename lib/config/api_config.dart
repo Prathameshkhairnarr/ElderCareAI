@@ -1,7 +1,7 @@
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class ApiConfig {
-  static const String baseUrl = 'https://eldercareai-1.onrender.com';
+  static const String baseUrl = 'https://eldercare-veda.duckdns.org';
 
   // ── Gemini AI Configuration ──
   static final String geminiApiKey = dotenv.env['GEMINI_API_KEY'] ?? '';
@@ -32,17 +32,17 @@ class ApiConfig {
 
   // ── Token-lean defaults ──────────────────────────────────
   // Replies are spoken aloud, so short answers are better anyway.
-  /// Hard cap on generated tokens per voice reply (medium 2-3 Devanagari/English sentences).
-  static const int freeModelMaxOutputTokens = 140;
+  /// Hard cap on generated tokens per voice reply (empathy + cause + med + 1 question).
+  static const int freeModelMaxOutputTokens = 170;
 
   /// Hard cap on generated tokens for the child companion brain.
   static const int freeModelChildMaxOutputTokens = 120;
 
-  /// Only the most recent turns are sent back to the model.
-  static const int freeModelHistoryTurns = 2;
+  /// Keep last 4 turns so Veda can summarize after 4 diagnostic questions.
+  static const int freeModelHistoryTurns = 4;
 
   /// Characters kept per history line (guard against rambling turns).
-  static const int freeModelHistoryLineChars = 160;
+  static const int freeModelHistoryLineChars = 120;
 
   /// Soft monthly spend ceiling. The real FreeModel cap is 1,000,000 tokens;
   /// staying under 850K leaves ~15% headroom for estimation error.

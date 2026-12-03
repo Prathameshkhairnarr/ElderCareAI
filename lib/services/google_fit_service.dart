@@ -88,6 +88,7 @@ class GoogleFitService extends ChangeNotifier {
       '[GOOGLE FIT] Connecting to Health Connect / Sensors...',
     );
     try {
+      await Health().configure();
       final types = [
         HealthDataType.STEPS,
         HealthDataType.HEART_RATE,
@@ -159,10 +160,30 @@ class GoogleFitService extends ChangeNotifier {
       if (_grantedTypes.contains(HealthDataType.STEPS)) {
         final now = DateTime.now();
         final midnight = DateTime(now.year, now.month, now.day);
-        
-        // DEBUG: Querying the last 3 days to see if ANY step data exists in Health Connect
+
+        // 1. Primary: Health Connect aggregated total (handles Google Fit / Samsung Health deduplication)
+        int? aggregated;
+        try {
+          aggregated = await Health().getTotalStepsInInterval(midnight, now);
+        } catch (e) {
+          AppLogger.warn(
+            LogCategory.lifecycle,
+            '[GOOGLE FIT] getTotalStepsInInterval error: $e',
+          );
+        }
+
+        if (aggregated != null && aggregated > 0) {
+          await _cacheStepsToday(aggregated, now);
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[GOOGLE FIT] Aggregated Steps Today: $aggregated',
+          );
+          return aggregated;
+        }
+
+        // 2. Secondary: raw STEPS data points for today
         List<HealthDataPoint> stepData = await Health().getHealthDataFromTypes(
-          startTime: now.subtract(const Duration(days: 3)),
+          startTime: midnight,
           endTime: now,
           types: [HealthDataType.STEPS],
         );
@@ -170,53 +191,58 @@ class GoogleFitService extends ChangeNotifier {
         if (stepData.isNotEmpty) {
           int maxSteps = 0;
           Map<String, int> stepsBySource = {};
-          
+
           for (var point in stepData) {
-            // ONLY SUM IF THE DATE IS TODAY to simulate getStepsToday properly
-            if (point.dateTo.isAfter(midnight)) {
-              final source = point.sourceName;
-              final val = point.value is NumericHealthValue
-                  ? (point.value as NumericHealthValue).numericValue.toInt()
-                  : int.tryParse(point.value.toString()) ?? 0;
-              stepsBySource[source] = (stepsBySource[source] ?? 0) + val;
-            }
+            final source = point.sourceName;
+            final val = point.value is NumericHealthValue
+                ? (point.value as NumericHealthValue).numericValue.toInt()
+                : int.tryParse(point.value.toString()) ?? 0;
+            stepsBySource[source] = (stepsBySource[source] ?? 0) + val;
           }
 
-          AppLogger.info(LogCategory.lifecycle, '[GOOGLE FIT] Raw Step Sources today: $stepsBySource');
-          AppLogger.info(LogCategory.lifecycle, '[GOOGLE FIT] Total data points over 3 days: ${stepData.length}');
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[GOOGLE FIT] Raw Step Sources today: $stepsBySource',
+          );
 
-          // Find the maximum count among all sources (Samsung Health is usually one of them)
           stepsBySource.forEach((source, count) {
             if (count > maxSteps) maxSteps = count;
           });
 
           if (maxSteps > 0) {
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setInt('cached_steps_today', maxSteps);
-            await prefs.setString(
-              'cached_steps_date',
-              now.toIso8601String().split('T')[0],
+            await _cacheStepsToday(maxSteps, now);
+            AppLogger.info(
+              LogCategory.lifecycle,
+              '[GOOGLE FIT] Calculated Steps: $maxSteps',
             );
-            AppLogger.info(LogCategory.lifecycle, '[GOOGLE FIT] Calculated Steps: $maxSteps');
             return maxSteps;
           }
         }
 
         AppLogger.info(
           LogCategory.lifecycle,
-          '[GOOGLE FIT] Health Connect returned 0 steps. Using device sensor fallback.',
+          '[GOOGLE FIT] Health Connect returned 0 steps. Using cached/sensor fallback.',
         );
       }
-      
-
-
     } catch (e) {
       AppLogger.error(
         LogCategory.lifecycle,
         '[GOOGLE FIT] Steps fetch error: $e',
       );
     }
-    return 0;
+    final cached = await getCachedSteps();
+    if (cached > 0) return cached;
+    return cachedSteps > 0 ? cachedSteps : 0;
+  }
+
+  Future<void> _cacheStepsToday(int steps, DateTime now) async {
+    cachedSteps = steps;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('cached_steps_today', steps);
+    await prefs.setString(
+      'cached_steps_date',
+      now.toIso8601String().split('T')[0],
+    );
   }
 
   /// Get cached steps for instant display on app launch

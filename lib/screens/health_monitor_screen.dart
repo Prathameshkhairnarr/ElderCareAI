@@ -109,8 +109,9 @@ class _HealthMonitorScreenState extends State<HealthMonitorScreen> with WidgetsB
 
     // 2. Automatically sync Health Connect in the background for Heart Rate etc.
     await _connectGoogleFit();
+    await _fetchStaticVitals();
 
-    // 2. Start auto-refresh scheduler (1 minute for fresh vitals)
+    // 3. Start auto-refresh scheduler (1 minute for fresh vitals)
     _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       _connectGoogleFit();
     });
@@ -142,10 +143,10 @@ class _HealthMonitorScreenState extends State<HealthMonitorScreen> with WidgetsB
           _recalculateScore();
         });
         
-        // Push optionally to backend for sync
+        // Push optionally to backend for sync (never overwrite real steps with 0)
         try {
            await _api.syncVitalsBatch(
-             steps: _currentSteps.toDouble(),
+             steps: _currentSteps > 0 ? _currentSteps.toDouble() : null,
              heartRate: _currentHR > 0 ? _currentHR : null,
              sleepHours: _currentSleep > 0 ? _currentSleep : null,
              spo2: _currentSpO2 > 0 ? _currentSpO2 : null,
@@ -211,10 +212,10 @@ class _HealthMonitorScreenState extends State<HealthMonitorScreen> with WidgetsB
           _googleFitService.notifyCacheUpdated();
         });
         
-        // Push optionally to backend for sync
+        // Push optionally to backend for sync (never overwrite real steps with 0)
         try {
            await _api.syncVitalsBatch(
-             steps: _currentSteps.toDouble(),
+             steps: _currentSteps > 0 ? _currentSteps.toDouble() : null,
              heartRate: _currentHR > 0 ? _currentHR : null,
              sleepHours: _currentSleep > 0 ? _currentSleep : null,
              spo2: _currentSpO2 > 0 ? _currentSpO2 : null,

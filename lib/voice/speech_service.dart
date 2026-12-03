@@ -70,15 +70,21 @@ class SpeechService {
     _activeOnResult = null;
     _activeOnTimeout = null;
 
-    if (partial.isNotEmpty && onResult != null) {
+    if (partial.isNotEmpty && !_isNoiseTranscript(partial) && onResult != null) {
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] STT recovering partial transcript: "$partial"',
+        '[VEDA_TRACE] 1. STT_RECOVER | text="$partial"',
       );
       onResult(partial);
     } else {
       onTimeout?.call();
     }
+  }
+
+  /// Filter out background noise blips / single-character false triggers.
+  bool _isNoiseTranscript(String text) {
+    final alnum = text.replaceAll(RegExp(r'[^a-zA-Z\u0900-\u097F0-9]'), '');
+    return alnum.length < 2;
   }
 
   /// Start listening with elder-friendly timings.
@@ -135,7 +141,7 @@ class SpeechService {
             _activeOnTimeout = null;
             final text = words.isNotEmpty ? words : _lastPartial.trim();
             _lastPartial = '';
-            if (text.isNotEmpty) {
+            if (text.isNotEmpty && !_isNoiseTranscript(text)) {
               onResult(text);
             } else {
               onTimeout?.call();

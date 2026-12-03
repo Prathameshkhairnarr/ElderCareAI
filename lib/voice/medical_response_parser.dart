@@ -135,21 +135,51 @@ class MedicalResponseParser {
     if (!_looksLikeMedicalResponse(text)) return null;
 
     final isEmergency = _isEmergencyResponse(text);
+    final isHindi = RegExp(r'[\u0900-\u097F]').hasMatch(text);
 
-    // Split into sentences for rough assignment
-    final sentences = text
+    // Split into sentences and cleanly separate compound "medicine..., but consult a doctor..." sentences
+    final rawSentences = text
         .split(RegExp(r'(?<=[.।!?])\s+'))
-        .where((s) => s.trim().isNotEmpty)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
         .toList();
 
-    if (sentences.isEmpty) return null;
+    if (rawSentences.isEmpty) return null;
 
-    // Heuristic: first sentence = condition clue, last sentence = doctor warning
-    final condition = sentences.length >= 1 ? sentences.first : '';
-    final explanation = sentences.length >= 2 ? sentences[1] : '';
-    final doctorWarning = isEmergency
-        ? sentences.last
-        : _extractDoctorWarning(text);
+    final explanationParts = <String>[];
+    final warningParts = <String>[];
+
+    for (final sentence in rawSentences) {
+      final split = _splitDoctorWarningClause(sentence);
+      if (split.warning.isNotEmpty) {
+        warningParts.add(split.warning);
+      }
+      if (split.main.isNotEmpty && !_isPureEmpathySentence(split.main)) {
+        explanationParts.add(split.main);
+      }
+    }
+
+    // 1. POSSIBLE CONDITION: extract only the actual condition(s), never empathy/warnings
+    var condition = _extractConditionLabel(text, isHindi: isHindi);
+    if (condition.isEmpty && explanationParts.isNotEmpty) {
+      condition = explanationParts.first;
+    }
+
+    // 2. EXPLANATION: probable cause, guidance, and context (excluding pure empathy opener & doctor warning)
+    var explanation = explanationParts.join(' ').trim();
+    if (explanation.isEmpty) {
+      explanation = rawSentences
+          .map((s) => _splitDoctorWarningClause(s).main)
+          .where((s) => s.isNotEmpty)
+          .join(' ')
+          .trim();
+    }
+
+    // 3. DOCTOR WARNING: strictly the doctor consultation / prescription / urgent-care warning
+    var doctorWarning = warningParts.join(' ').trim();
+    if (doctorWarning.isEmpty && isEmergency) {
+      doctorWarning = rawSentences.last;
+    }
 
     return MedicalResponse(
       condition: condition,
@@ -166,13 +196,128 @@ class MedicalResponseParser {
   //  HELPERS
   // ══════════════════════════════════════════════════════
 
+  static bool _isPureEmpathySentence(String sentence) {
+    final s = sentence.toLowerCase();
+    final hasEmpathy = s.contains('सुनकर') ||
+        s.contains('बुरा लगा') ||
+        s.contains('परेशान होंगे') ||
+        s.contains('चिंता न करें') ||
+        s.contains('घबराइए मत') ||
+        s.contains("sorry to hear") ||
+        s.contains("don't worry") ||
+        s.contains('i understand how uncomfortable');
+    if (!hasEmpathy) return false;
+    // If it also mentions a cause, medicine, rupee price, or question, keep it as explanation
+    final hasSubstantiveInfo = s.contains('वजह') ||
+        s.contains('कारण') ||
+        s.contains('रुपये') ||
+        s.contains('rupees') ||
+        s.contains('mg') ||
+        s.contains('tablet') ||
+        s.contains('?') ||
+        s.contains('because') ||
+        s.contains('due to');
+    return !hasSubstantiveInfo;
+  }
+
+  static ({String main, String warning}) _splitDoctorWarningClause(String sentence) {
+    // Check if there is an inline transition like ", लेकिन लेने से पहले किसी Doctor से..."
+    final transitionPatterns = [
+      RegExp(
+        r'[,;]?\s*(?:लेकिन|परंतु|पर|मगर)\s+((?:लेने से पहले|कृपया|हमेशा|किसी\s+)?(?:[^.।!?]*(?:doctor|डॉक्टर|चिकित्सक|hospital|अस्पताल|112))[^.।!?]*[.।!?]?)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'[,;]?\s*(?:(?:but|however|and)\s+)?((?:please\s+|always\s+)(?:before\s+taking[^.!?]*\s+)?(?:consult|verify|check|ask|see|visit|get\s+it\s+prescribed)[^.!?]*(?:doctor|physician|clinician|hospital|112)[^.!?]*[.!?]?)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'[,;]?\s*(?:but|however)\s+((?:consult|verify|check|ask|see|visit|get\s+it\s+prescribed)[^.!?]*(?:doctor|physician|clinician|hospital|112)[^.!?]*[.!?]?)$',
+        caseSensitive: false,
+      ),
+    ];
+
+    for (final pattern in transitionPatterns) {
+      final match = pattern.firstMatch(sentence);
+      if (match != null) {
+        final warning = match.group(1)!.trim();
+        var main = sentence.substring(0, match.start).trim();
+        main = main.replaceAll(RegExp(r'[,;\s]+$'), '');
+        if (main.isNotEmpty && !RegExp(r'[.।!?]$').hasMatch(main)) {
+          main = '$main${RegExp(r'[\u0900-\u097F]').hasMatch(main) ? '।' : '.'}';
+        }
+        return (main: main, warning: warning);
+      }
+    }
+
+    // Whole sentence is a doctor / emergency warning
+    final s = sentence.toLowerCase();
+    final isWarningSentence = s.contains('doctor') ||
+        s.contains('डॉक्टर') ||
+        s.contains('चिकित्सक') ||
+        s.contains('hospital') ||
+        s.contains('अस्पताल') ||
+        s.contains('112') ||
+        s.contains('milein') ||
+        s.contains('dekhayein') ||
+        s.contains('consult') ||
+        s.contains('prescribe') ||
+        s.contains('emergency');
+
+    if (isWarningSentence) {
+      return (main: '', warning: sentence.trim());
+    }
+    return (main: sentence.trim(), warning: '');
+  }
+
+  static String _extractConditionLabel(String text, {required bool isHindi}) {
+    final lower = text.toLowerCase();
+    final matches = <String>[];
+
+    const conditionMap = <List<String>>[
+      // [keywords..., hindiLabel, englishLabel]
+      ['सीने में दर्द|chest pain', 'सीने में दर्द (Chest Pain)', 'Chest Pain'],
+      ['सांस फूल|सांस लेने|breathing|breathless', 'सांस की तकलीफ़', 'Breathing Difficulty'],
+      ['चक्कर|vertigo|dizz', 'चक्कर / वर्टिगो (Vertigo)', 'Vertigo / Dizziness'],
+      ['वायरल इन्फेक्शन|viral infection', 'वायरल इन्फेक्शन', 'Viral Infection'],
+      ['एसिडिटी|अम्लता|acid reflux|acidity|heartburn', 'एसिडिटी / गैस (Acidity)', 'Acidity / Acid Reflux'],
+      ['माइग्रेन|migraine', 'माइग्रेन (Migraine)', 'Migraine'],
+      ['सिर दर्द|सिरदर्द|sar dard|sir dard|headache', 'सिर दर्द', 'Headache'],
+      ['तेज़ बुखार|बुखार|bukhar|fever', 'बुखार (Fever)', 'Fever'],
+      ['खांसी|cough|गले में खराश|sore throat', 'खांसी / गले की खराश', 'Cough / Sore Throat'],
+      ['जुकाम|सर्दी|running nose|runny nose|cold|allergy|एलर्जी', 'सर्दी-जुकाम / एलर्जी', 'Cold / Allergic Rhinitis'],
+      ['उल्टी|मतली|nausea|vomit', 'उल्टी / मतली', 'Nausea / Vomiting'],
+      ['दस्त|loose motion|diarrhea', 'दस्त (Diarrhea)', 'Diarrhea'],
+      ['कब्ज|constipat', 'कब्ज़ (Constipation)', 'Constipation'],
+      ['पानी की कमी|dehydration', 'डिहाइड्रेशन (पानी की कमी)', 'Dehydration'],
+      ['पेट दर्द|पेट में दर्द|stomach|gastric|गैस', 'पेट की परेशानी / गैस', 'Gastric Discomfort'],
+      ['जोड़ों में दर्द|joint pain|body ache|बदन दर्द|सूजन|swelling', 'शरीर / जोड़ों में दर्द', 'Body / Joint Pain'],
+      ['ब्लड प्रेशर|blood pressure|hypertension', 'ब्लड प्रेशर', 'Blood Pressure'],
+      ['डायबिटीज|शुगर|diabetes|blood sugar', 'ब्लड शुगर / डायबिटीज', 'Blood Sugar / Diabetes'],
+    ];
+
+    for (final entry in conditionMap) {
+      final regex = RegExp(entry[0], caseSensitive: false);
+      if (regex.hasMatch(lower)) {
+        final label = isHindi ? entry[1] : entry[2];
+        if (!matches.contains(label)) matches.add(label);
+        if (matches.length >= 2) break;
+      }
+    }
+
+    return matches.join(' / ');
+  }
+
   static bool _looksLikeMedicalResponse(String text) {
     final lower = text.toLowerCase();
     const medicalKeywords = [
       'lagta hai', 'could be', 'symptoms', 'lakshan', 'dawai', 'doctor',
-      'paracetamol', 'rest', 'relief', 'infection', 'viral', 'chest',
+      'paracetamol', 'pantoprazole', 'naxdom', 'pan-d', 'cetirizine',
+      'rest', 'relief', 'infection', 'viral', 'chest', 'acidity', 'vertigo',
       'bukhaar', 'khansi', 'dard', 'pain', 'fever', 'cough', 'blood',
-      'aaram', 'doctor se milein', 'hospital', 'emergency', 'seek',
+      'aaram', 'doctor se milein', 'hospital', 'emergency', 'seek', 'rupees',
+      'डॉक्टर', 'बुखार', 'एसिडिटी', 'इन्फेक्शन', 'दवा', 'दवाई', 'रुपये',
+      'चक्कर', 'खांसी', 'जुकाम', 'दर्द', 'कमजोरी', 'कब्ज', 'अस्पताल', 'गोली',
     ];
     return medicalKeywords.any((kw) => lower.contains(kw));
   }
@@ -183,32 +328,9 @@ class MedicalResponseParser {
       'turant', 'abhi', 'immediately', 'emergency', 'ambulance', '112',
       'heart attack', 'stroke', 'bleeding', 'unconscious', 'hospital',
       'sos', 'critical', 'serious', 'urgent', 'chest pain',
+      'तुरंत', 'आपातकाल', 'अस्पताल', 'सीने में दर्द', 'एम्बुलेंस',
     ];
     return emergencyKeywords.any((kw) => lower.contains(kw));
-  }
-
-  static String _extractDoctorWarning(String text) {
-    final lower = text.toLowerCase();
-    final sentences = text.split(RegExp(r'(?<=[.।!?])\s+'));
-
-    for (final sentence in sentences) {
-      final s = sentence.toLowerCase();
-      if (s.contains('doctor') ||
-          s.contains('milein') ||
-          s.contains('hospital') ||
-          s.contains('dekhayein') ||
-          s.contains('consult') ||
-          s.contains('visit')) {
-        return sentence.trim();
-      }
-    }
-
-    // Fallback: if any warning-related phrasing
-    if (lower.contains('zyada') || lower.contains('severe') || lower.contains('worsen')) {
-      return sentences.last;
-    }
-
-    return '';
   }
 
   /// Parse a text block into a bullet list.

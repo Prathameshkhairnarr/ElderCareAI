@@ -530,7 +530,7 @@ class VoiceEngine {
 
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] ElevenLabs playback complete — ${stopwatch.elapsedMilliseconds}ms total',
+        '[VEDA_TRACE] 6. TTS_SPEAK    | engine=ElevenLabs | synth_ms=${stopwatch.elapsedMilliseconds}',
       );
       return true;
     } on ElevenLabsException catch (e) {
