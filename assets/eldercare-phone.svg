@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 660" width="320" height="660" role="img" aria-label="ElderCare AI animated phone mockup">
+  <defs>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#132338"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2DD4BF"/>
+      <stop offset="1" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="danger" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F97316"/>
+      <stop offset="1" stop-color="#EF4444"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <style>
+      @keyframes pulse { 0%,100%{opacity:.35;transform:scale(1)} 50%{opacity:.9;transform:scale(1.06)} }
+      @keyframes ring  { 0%{stroke-dashoffset:339} 100%{stroke-dashoffset:95} }
+      @keyframes slide { 0%,12%{opacity:0;transform:translateY(16px)} 22%,78%{opacity:1;transform:translateY(0)} 92%,100%{opacity:0;transform:translateY(-10px)} }
+      @keyframes wave  { 0%,100%{transform:scaleY(.35)} 50%{transform:scaleY(1)} }
+      @keyframes blink { 0%,45%,100%{opacity:.25} 50%,95%{opacity:1} }
+      .pulse{transform-origin:160px 250px;animation:pulse 2.4s ease-in-out infinite}
+      .alert{animation:slide 6s ease-in-out infinite;transform-origin:center}
+      .w{transform-origin:center bottom;animation:wave 1s ease-in-out infinite}
+      .dot{animation:blink 1.4s ease-in-out infinite}
+    </style>
+  </defs>
+
+  <!-- Phone body -->
+  <rect x="8" y="8" width="304" height="644" rx="46" fill="#05080f"/>
+  <rect x="8" y="8" width="304" height="644" rx="46" fill="none" stroke="url(#brand)" stroke-width="2" opacity="0.6"/>
+  <rect x="18" y="18" width="284" height="624" rx="38" fill="url(#screen)"/>
+
+  <!-- Notch -->
+  <rect x="120" y="22" width="80" height="18" rx="9" fill="#05080f"/>
+
+  <!-- Status bar -->
+  <text x="34" y="58" fill="#9fb3c8" font-family="Segoe UI, Arial" font-size="12">9:41</text>
+  <text x="286" y="58" fill="#9fb3c8" font-family="Segoe UI, Arial" font-size="12" text-anchor="end">▲ 📶 🔋</text>
+
+  <!-- App header -->
+  <g font-family="Segoe UI, Arial">
+    <text x="34" y="92" fill="#e8f0f8" font-size="20" font-weight="700">ElderCare <tspan fill="#2DD4BF">AI</tspan></text>
+    <text x="34" y="112" fill="#7f93a8" font-size="11">Namaste, Dadi 👵  •  Protection ON</text>
+  </g>
+
+  <!-- Protection shield + glow -->
+  <circle cx="160" cy="250" r="78" fill="#2DD4BF" opacity="0.18" filter="url(#soft)" class="pulse"/>
+  <!-- Risk ring -->
+  <circle cx="160" cy="250" r="54" fill="none" stroke="#1f3350" stroke-width="12"/>
+  <circle cx="160" cy="250" r="54" fill="none" stroke="url(#brand)" stroke-width="12" stroke-linecap="round"
+          stroke-dasharray="339" transform="rotate(-90 160 250)"
+          style="animation:ring 2.6s ease-out infinite alternate"/>
+  <g text-anchor="middle" font-family="Segoe UI, Arial">
+    <text x="160" y="246" fill="#2DD4BF" font-size="30" font-weight="800">92</text>
+    <text x="160" y="266" fill="#7f93a8" font-size="11">SAFE SCORE</text>
+  </g>
+  <text x="160" y="352" text-anchor="middle" fill="#e8f0f8" font-family="Segoe UI, Arial" font-size="13">🛡️ Guardian watching in real-time</text>
+
+  <!-- Scam alert card (slides in/out) -->
+  <g class="alert">
+    <rect x="34" y="372" width="252" height="86" rx="16" fill="#1a2740" stroke="url(#danger)" stroke-width="1.5"/>
+    <circle cx="60" cy="400" r="12" fill="url(#danger)"/>
+    <text x="60" y="405" text-anchor="middle" font-size="13">⚠️</text>
+    <text x="82" y="398" fill="#ffb4a6" font-family="Segoe UI, Arial" font-size="12" font-weight="700">SCAM BLOCKED</text>
+    <text x="82" y="416" fill="#c7d4e3" font-family="Segoe UI, Arial" font-size="10">"KYC update karein ya account band…"</text>
+    <rect x="82" y="428" width="92" height="18" rx="9" fill="url(#danger)" opacity="0.25"/>
+    <text x="128" y="441" text-anchor="middle" fill="#ffb4a6" font-family="Segoe UI, Arial" font-size="10">financial_scam · 98%</text>
+  </g>
+
+  <!-- Voice assistant bar -->
+  <rect x="34" y="474" width="252" height="54" rx="16" fill="#132338" stroke="#24405f" stroke-width="1"/>
+  <text x="54" y="506" font-size="18">🎙️</text>
+  <g transform="translate(92 501)">
+    <rect class="w" x="0"  y="-14" width="5" height="28" rx="2.5" fill="#2DD4BF" style="animation-delay:0s"/>
+    <rect class="w" x="10" y="-14" width="5" height="28" rx="2.5" fill="#3B82F6" style="animation-delay:.1s"/>
+    <rect class="w" x="20" y="-14" width="5" height="28" rx="2.5" fill="#2DD4BF" style="animation-delay:.2s"/>
+    <rect class="w" x="30" y="-14" width="5" height="28" rx="2.5" fill="#3B82F6" style="animation-delay:.3s"/>
+    <rect class="w" x="40" y="-14" width="5" height="28" rx="2.5" fill="#2DD4BF" style="animation-delay:.15s"/>
+    <rect class="w" x="50" y="-14" width="5" height="28" rx="2.5" fill="#3B82F6" style="animation-delay:.25s"/>
+  </g>
+  <text x="170" y="506" fill="#9fb3c8" font-family="Segoe UI, Arial" font-size="11">“Hindi mein suno…”</text>
+
+  <!-- Bottom nav -->
+  <g font-family="Segoe UI, Arial" font-size="20" text-anchor="middle">
+    <circle class="dot" cx="70"  cy="596" r="4" fill="#2DD4BF"/>
+    <text x="70"  y="582">🏠</text>
+    <text x="130" y="582">💊</text>
+    <text x="190" y="582">🩺</text>
+    <text x="250" y="582">🆘</text>
+  </g>
+
+  <!-- SOS pulse -->
+  <circle cx="250" cy="572" r="16" fill="#EF4444" opacity="0.35" class="pulse"/>
+</svg>
