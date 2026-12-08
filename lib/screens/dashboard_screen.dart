@@ -201,7 +201,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           children: [
             _buildHomeTab(), // 0: Home
             AiDoctorScreen(isVisible: _selectedNavIndex == 1), // 1: AI Doctor
-            const PrescriptionReaderScreen(), // 2: Rx Reader
+            const PrescriptionReaderScreen(), // 2: PX Reader
             const SosScreen(), // 3: SOS
             const HealthMonitorScreen(), // 4: Health Live Dashboard
           ],
@@ -220,7 +220,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             NavigationDestination(
               icon: Icon(Icons.document_scanner_rounded),
-              label: 'Rx\u00A0Reader',
+              label: 'PX\u00A0Reader',
             ),
             NavigationDestination(
               icon: Icon(Icons.emergency_rounded),
@@ -576,7 +576,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
       _DashCardData(
         icon: Icons.document_scanner_rounded,
-        title: 'Rx Reader',
+        title: 'PX Reader',
         subtitle: 'Scan prescriptions & reports',
         color: const Color(0xFF29B6F6),
         onTap: () => setState(() => _selectedNavIndex = 2),

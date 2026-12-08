@@ -23,8 +23,7 @@ class PrescriptionReaderScreen extends StatefulWidget {
       _PrescriptionReaderScreenState();
 }
 
-class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
-    with SingleTickerProviderStateMixin {
+class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen> {
   final ImagePicker _picker = ImagePicker();
   final PrescriptionService _service = PrescriptionService();
   final TtsService _tts = TtsService();
@@ -38,21 +37,11 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
   List<PrescriptionRecord> _recent = [];
   bool _loadingRecent = true;
 
-  late AnimationController _pulseController;
-  late Animation<double> _pulseAnimation;
-
   @override
   void initState() {
     super.initState();
     _initTts();
     _loadRecent();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-    _pulseAnimation = Tween<double>(begin: 0.95, end: 1.05).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
   }
 
   /// Load past scans for the list under the capture card.
@@ -84,7 +73,6 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
 
   @override
   void dispose() {
-    _pulseController.dispose();
     _tts.stop();
     super.dispose();
   }
@@ -301,7 +289,7 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
             ),
             const SizedBox(width: 10),
             const Text(
-              'Rx Reader',
+              'PX Reader',
               style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
             ),
           ],
@@ -708,7 +696,7 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Uploaded Prescription',
+                    'Selected photo',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -826,76 +814,38 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
   //  WIDGET: LOADING / SCANNING STATE
   // ══════════════════════════════════════════════════════
   Widget _buildLoadingCard(ColorScheme cs, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: context.colors.cardSurface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: cs.primary.withValues(alpha: 0.3),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: cs.primary.withValues(alpha: 0.12),
-            blurRadius: 20,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ScaleTransition(
-            scale: _pulseAnimation,
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.document_scanner_rounded,
-                color: cs.primary,
-                size: 36,
-              ),
-            ),
+          const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          const SizedBox(height: 18),
-          Text(
-            'Doctor Veda Parchi Padh Rahi Hain...',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: cs.onSurface,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Doctor ki likhawat, dawaiyon ke naam aur dosage check ho rahe hain...',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.4,
-              color: cs.onSurface.withValues(alpha: 0.65),
-            ),
-          ),
-          const SizedBox(height: 20),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              backgroundColor: cs.primary.withValues(alpha: 0.15),
-              valueColor: AlwaysStoppedAnimation<Color>(cs.primary),
-              minHeight: 6,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Bas kuch second lagenge...',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: cs.primary,
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Reading your prescription',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Identifying medicine names and instructions.',
+                  style: TextStyle(
+                    height: 1.5,
+                    color: context.colors.textSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -981,7 +931,7 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Doctor Veda says',
+                          'Prescription details',
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
@@ -1094,85 +1044,50 @@ class _PrescriptionReaderScreenState extends State<PrescriptionReaderScreen>
   // ══════════════════════════════════════════════════════
   Widget _buildInvalidPrescriptionCard(ColorScheme cs, bool isDark) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: context.colors.warning.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: Colors.amber.shade700.withValues(alpha: 0.5),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.amber.withValues(alpha: 0.1),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: context.colors.cardSurface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.colors.border),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.warning_amber_rounded,
-                  color: Colors.amber.shade700,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Dhyan Dijiye',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.amber.shade700,
-                  ),
-                ),
-              ),
-            ],
+          Icon(
+            Icons.image_not_supported_outlined,
+            size: 28,
+            color: context.colors.textSecondary,
           ),
-          const SizedBox(height: 14),
-          RichText(
-            text: TextSpan(
-              style: TextStyle(
-                fontSize: 14.5,
-                height: 1.55,
-                color: cs.onSurface.withValues(alpha: 0.9),
-                fontFamily: 'Inter',
-              ),
-              children: _parseMarkdownBold(_resultText!, cs.onSurface),
+          const SizedBox(height: 16),
+          Text(
+            'No prescription found',
+            style: TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface,
             ),
           ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: _isLoading
-                  ? null
-                  : () => _pickImage(ImageSource.camera),
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text(
-                'Dobara Clear Photo Kheenchein',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.amber.shade800,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
+          const SizedBox(height: 8),
+          Text(
+            'Try a clear photo of your prescription or medicine packaging. Keep the text in focus and the whole label visible.',
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.5,
+              color: context.colors.textSecondary,
             ),
+          ),
+          const SizedBox(height: 22),
+          FilledButton.icon(
+            onPressed: _isLoading ? null : () => _pickImage(ImageSource.camera),
+            icon: const Icon(Icons.camera_alt_outlined, size: 20),
+            label: const Text('Take another photo'),
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _isLoading
+                ? null
+                : () => _pickImage(ImageSource.gallery),
+            child: const Text('Choose from gallery'),
           ),
         ],
       ),
@@ -1518,7 +1433,7 @@ class _PrescriptionHistoryScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Rx History'),
+        title: const Text('PX History'),
         centerTitle: true,
         actions: [
           if (_records.isNotEmpty)
