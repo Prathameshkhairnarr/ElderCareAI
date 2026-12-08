@@ -5,6 +5,7 @@ import '../app_colors.dart';
 import '../models/alert_model.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../services/guardian_notification_service.dart';
 import 'guardian_settings_screen.dart';
 import 'guardian_task_assign_screen.dart';
 import 'elder_detail_screen.dart';
@@ -18,9 +19,11 @@ class GuardianDashboardScreen extends StatefulWidget {
 
 class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
   final _api = ApiService();
+  final _notifications = GuardianNotificationService();
   List<ElderStatsModel> _elders = [];
   List<AlertModel> _alerts = [];
   bool _loading = true;
+  bool _linking = false;
   bool _refreshing = false;
   String? _error;
   int _tab = 0;
@@ -52,13 +55,14 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
     try {
       final elders = await _api.getGuardianDashboard();
       if (!mounted) return;
-      final alerts = elders.expand((e) => e.recentAlerts).toList()
-        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      final alerts = await _api.getGuardianAlerts();
+      if (!mounted) return;
       setState(() {
         _elders = elders;
         _alerts = alerts;
         _error = null;
       });
+      unawaited(_notifications.update(elders, alerts));
     } catch (_) {
       if (mounted)
         setState(
@@ -72,6 +76,7 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
   }
 
   Future<void> _link() async {
+    if (_linking) return;
     final controller = TextEditingController();
     final form = GlobalKey<FormState>();
     final phone = await showDialog<String>(
@@ -94,7 +99,9 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
                   labelText: 'Elder’s phone number',
                 ),
                 validator: (v) =>
-                    (v ?? '').replaceAll(RegExp(r'\D'), '').length < 10
+                    !RegExp(
+                      r'^(?:91)?[0-9]{10}$',
+                    ).hasMatch((v ?? '').replaceAll(RegExp(r'\D'), ''))
                     ? 'Enter a valid phone number'
                     : null,
               ),
@@ -118,12 +125,50 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
     );
     // The dialog route may still be animating while its controller is in use.
     if (phone == null || !mounted) return;
+    setState(() => _linking = true);
     final result = await _api.linkElder(phone);
     if (!mounted) return;
+    setState(() => _linking = false);
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(result.message)));
-    if (result.ok) await _load();
+    if (result.ok) {
+      setState(() => _tab = 1);
+      await _load();
+    }
+  }
+
+  Future<void> _unlink(ElderStatsModel elder) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Unlink ${elder.elderName}?'),
+        content: const Text(
+          'Their health records and alerts will no longer appear in your care circle.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Unlink'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await _api.unlinkElder(elder.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? 'Elder unlinked.' : 'Could not unlink. Please retry.',
+        ),
+      ),
+    );
+    if (ok) await _load();
   }
 
   void _detail(ElderStatsModel elder) => Navigator.push(
@@ -202,9 +247,9 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
               ),
               const SizedBox(height: 22),
               FilledButton.icon(
-                onPressed: _link,
+                onPressed: _linking ? null : _link,
                 icon: const Icon(Icons.add),
-                label: const Text('Link your first elder'),
+                label: Text(_linking ? 'Connecting…' : 'Link your first elder'),
               ),
             ],
           ),
@@ -243,7 +288,15 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
                 ),
               ),
               subtitle: Text(e.elderPhone),
-              trailing: const Icon(Icons.arrow_outward_rounded),
+              trailing: PopupMenuButton<String>(
+                onSelected: (_) => _unlink(e),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'unlink',
+                    child: Text('Unlink elder'),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 14),
             Row(
@@ -384,7 +437,7 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: _link,
+                  onPressed: _linking ? null : _link,
                   icon: const Icon(Icons.add, size: 18),
                   label: const Text('Link elder'),
                 ),
@@ -423,7 +476,7 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
               ),
               title: Text(a.title),
               subtitle: Text(
-                a.details,
+                "${a.elderName ?? 'Elder'} · ${a.isRead ? 'Read' : 'Unread'}\n${a.details}",
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -431,11 +484,34 @@ class _GuardianDashboardScreenState extends State<GuardianDashboardScreen> {
               onTap: () => showDialog(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: Text(a.title),
+                  title: Text("${a.elderName ?? 'Elder'} · ${a.title}"),
                   content: SingleChildScrollView(
                     child: Text('${a.details}\n\n${a.createdAt.toLocal()}'),
                   ),
                   actions: [
+                    if (!a.isRead && a.elderId != null)
+                      TextButton(
+                        onPressed: () async {
+                          final ok = await _api.readElderAlert(
+                            a.elderId!,
+                            a.id,
+                          );
+                          if (!ctx.mounted) return;
+                          Navigator.pop(ctx);
+                          if (ok) {
+                            await _load();
+                          } else if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Could not mark alert as read. Please retry.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        child: const Text('Mark read'),
+                      ),
                     TextButton(
                       onPressed: () => Navigator.pop(ctx),
                       child: const Text('Close'),

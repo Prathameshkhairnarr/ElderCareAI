@@ -11,9 +11,39 @@ from database.models import User, Guardian, Alert, SosLog, RiskState
 from schemas import guardian_schemas, schemas
 from services.auth_service import get_current_user
 from services.risk_service import get_current_risk
-from utils.phone_utils import normalize_phone
+from utils.phone_utils import normalize_phone, phone_matches
 
 router = APIRouter(tags=["Guardian"])
+
+
+@router.get("/guardian/alerts")
+def get_all_guardian_alerts(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user.role != "guardian":
+        raise HTTPException(status_code=403, detail="Guardian account required")
+    elder_ids = db.query(Guardian.user_id).filter(phone_matches(Guardian.phone, current_user.phone))
+    rows = db.query(Alert, User.name).join(User, User.id == Alert.user_id).filter(
+        Alert.user_id.in_(elder_ids), User.role == "elder"
+    ).order_by(Alert.created_at.desc()).all()
+    return [dict(schemas.AlertOut.model_validate(a).model_dump(mode="json"), elder_id=a.user_id,
+                 elder_name=name) for a, name in rows]
+
+
+@router.patch("/guardian/elder/{elder_id}/alerts/{alert_id}/read")
+def read_elder_alert(elder_id: int, alert_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    linked_elder(elder_id, current_user, db)
+    alert = db.query(Alert).filter(Alert.id == alert_id, Alert.user_id == elder_id).first()
+    if alert is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    alert.is_read = True
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/guardian/elder/{elder_id}/link", status_code=204)
+def unlink_elder(elder_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    linked_elder(elder_id, current_user, db)
+    db.query(Guardian).filter(Guardian.user_id == elder_id, phone_matches(Guardian.phone, current_user.phone)).delete(synchronize_session=False)
+    db.commit()
 
 
 def linked_elder(elder_id: int, current_user: User, db: Session) -> User:
@@ -22,7 +52,7 @@ def linked_elder(elder_id: int, current_user: User, db: Session) -> User:
         raise HTTPException(status_code=403, detail="Guardian account required")
     link = db.query(Guardian).filter(
         Guardian.user_id == elder_id,
-        Guardian.phone == normalize_phone(current_user.phone),
+        phone_matches(Guardian.phone, current_user.phone),
     ).first()
     elder = db.query(User).filter(User.id == elder_id, User.role == "elder").first()
     if link is None or elder is None:
@@ -84,7 +114,7 @@ def add_guardian(
     normalized_phone = normalize_phone(guardian.phone)
     existing = (
         db.query(Guardian)
-        .filter(Guardian.user_id == current_user.id, Guardian.phone == normalized_phone)
+        .filter(Guardian.user_id == current_user.id, phone_matches(Guardian.phone, normalized_phone))
         .first()
     )
     if existing:
@@ -128,7 +158,7 @@ def link_elder(
     if current_user.role != "guardian":
         raise HTTPException(status_code=403, detail="Guardian account required")
     normalized_elder_phone = normalize_phone(req.elder_phone)
-    elder = db.query(User).filter(User.phone == normalized_elder_phone).first()
+    elder = db.query(User).filter(phone_matches(User.phone, normalized_elder_phone), User.role == "elder", User.is_active == True).first()
     
     if not elder or elder.role != "elder":
         raise HTTPException(
@@ -139,22 +169,23 @@ def link_elder(
     normalized_guardian_phone = normalize_phone(current_user.phone)
     existing = (
         db.query(Guardian)
-        .filter(Guardian.user_id == elder.id, Guardian.phone == normalized_guardian_phone)
+        .filter(Guardian.user_id == elder.id, phone_matches(Guardian.phone, normalized_guardian_phone))
         .first()
     )
     
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You are already linked to this profile."
-        )
+        return existing
+
+    count = db.query(Guardian).filter(Guardian.user_id == elder.id).count()
+    if count >= 5:
+        raise HTTPException(status_code=400, detail="This elder already has five guardians.")
         
     new_guardian = Guardian(
         user_id=elder.id,
         name=current_user.name,
         phone=normalized_guardian_phone,
-        email=current_user.email,
-        is_primary=False
+        email=getattr(current_user, "email", None),
+        is_primary=count == 0
     )
     
     db.add(new_guardian)
@@ -208,14 +239,18 @@ def get_guardian_dashboard(
     # 1. Find all Guardian entries where phone matches current_user.phone
     # Note: Phone numbers are normalized for robust matching.
     normalized_phone = normalize_phone(current_user.phone)
-    guardian_entries = db.query(Guardian).filter(Guardian.phone == normalized_phone).all()
+    if current_user.role != "guardian":
+        raise HTTPException(status_code=403, detail="Guardian account required")
+    guardian_entries = db.query(Guardian).filter(phone_matches(Guardian.phone, normalized_phone)).all()
 
     elders_stats = []
+    seen = set()
 
     for entry in guardian_entries:
         elder = entry.user # The User object (Elder) via relationship
-        if not elder or elder.role != "elder":
+        if not elder or elder.role != "elder" or elder.id in seen:
             continue
+        seen.add(elder.id)
 
         # Get Risk Score — through the same accessor the elder's own /risk
         # endpoint uses.
@@ -289,7 +324,7 @@ def get_elder_alerts(
     normalized_phone = normalize_phone(current_user.phone)
     guardian_entry = (
         db.query(Guardian)
-        .filter(Guardian.user_id == elder_id, Guardian.phone == normalized_phone)
+        .filter(Guardian.user_id == elder_id, phone_matches(Guardian.phone, normalized_phone))
         .first()
     )
     
@@ -321,7 +356,7 @@ def get_elder_scam_logs(
     normalized_phone = normalize_phone(current_user.phone)
     guardian_entry = (
         db.query(Guardian)
-        .filter(Guardian.user_id == elder_id, Guardian.phone == normalized_phone)
+        .filter(Guardian.user_id == elder_id, phone_matches(Guardian.phone, normalized_phone))
         .first()
     )
     

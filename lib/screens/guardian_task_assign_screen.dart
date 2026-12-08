@@ -16,6 +16,7 @@ class GuardianTaskAssignScreen extends StatefulWidget {
 class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
   final _apiService = ApiService();
   bool _isLoading = false;
+  String? _loadError;
   List<Map<String, dynamic>> _templates = [];
   List<TaskModel> _assignedTasks = [];
 
@@ -38,16 +39,18 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final elders = await _apiService.getGuardianDashboard();
       final templates = await _apiService.getTaskTemplates();
-      // Stub guardian ID 1 for now. Retrieve actual from current user.
-      // Was a hardcoded 1; the endpoint 403s unless it matches the caller.
       final tasksRes = await _apiService.getGuardianAssignedTasks(
         AuthService().currentUser?.id ?? 0,
       );
 
+      if (tasksRes == null) throw Exception('Could not load tasks');
       if (!mounted) return;
       setState(() {
         _elders = elders;
@@ -56,13 +59,15 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
             ? preferred
             : elders.firstOrNull?.id;
         _templates = templates;
-        if (tasksRes != null && tasksRes['tasks'] != null) {
+        if (tasksRes['tasks'] != null) {
           _assignedTasks = (tasksRes['tasks'] as List)
               .map((e) => TaskModel.fromJson(e))
               .toList();
         }
       });
     } catch (_) {
+      if (mounted)
+        setState(() => _loadError = 'Could not load care tasks. Please retry.');
       if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -112,8 +117,22 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
   }
 
   Future<void> _submitTask() async {
-    if (_titleController.text.trim().isEmpty || _selectedElderId == null)
+    if (_titleController.text.trim().isEmpty || _selectedElderId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Choose an elder and enter a task title.'),
+        ),
+      );
       return;
+    }
+    if (_scheduledTime != null && _scheduledTime!.isBefore(DateTime.now())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Choose a future time or clear the schedule.'),
+        ),
+      );
+      return;
+    }
 
     setState(() => _isLoading = true);
     final taskData = {
@@ -135,12 +154,11 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
 
     if (result != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Task bhej diya gaya! Elder ko voice reminder milega.'),
-        ),
+        const SnackBar(content: Text('Reminder saved for your elder.')),
       );
       _titleController.clear();
       _descriptionController.clear();
+      _scheduledTime = null;
       _loadData();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -158,10 +176,59 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
     super.dispose();
   }
 
+  Future<void> _taskAction(TaskModel task, String action) async {
+    if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Delete this reminder?'),
+          content: Text(task.title),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    final ok = action == 'delete'
+        ? await _apiService.deleteTask(task.id)
+        : await _apiService.updateTaskStatus(
+                task.id,
+                action,
+                snoozeMinutes: action == 'snoozed' ? 30 : null,
+              ) !=
+              null;
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? 'Reminder updated.' : 'Could not update reminder. Please retry.',
+        ),
+      ),
+    );
+    if (ok) await _loadData();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Care tasks')),
+      appBar: AppBar(
+        title: const Text('Care tasks'),
+        actions: [
+          IconButton(
+            onPressed: _isLoading ? null : _loadData,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh tasks',
+          ),
+        ],
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
@@ -169,6 +236,13 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_loadError != null) ...[
+                    Text(_loadError!),
+                    TextButton(
+                      onPressed: _loadData,
+                      child: const Text('Retry'),
+                    ),
+                  ],
                   const Text(
                     'Care, one task at a time.',
                     style: TextStyle(
@@ -269,7 +343,7 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
                     icon: const Icon(Icons.schedule),
                     label: Text(
                       _scheduledTime == null
-                          ? 'Schedule a time (optional)'
+                          ? 'Send now, or choose a time'
                           : _scheduledTime.toString().substring(0, 16),
                     ),
                   ),
@@ -283,11 +357,21 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
                     ],
                     onChanged: (v) => setState(() => _recurrence = v!),
                   ),
+                  if (_scheduledTime != null)
+                    TextButton(
+                      onPressed: () => setState(() => _scheduledTime = null),
+                      child: const Text('Clear schedule · send now'),
+                    ),
                   const SizedBox(height: 16),
                   SwitchListTile(
                     title: const Text('Voice Reminder Enabled'),
+                    subtitle: const Text(
+                      'Voice reminders play while the elder app is running.',
+                    ),
                     value: _voiceReminderEnabled,
-                    onChanged: (v) => setState(() => _voiceReminderEnabled = v),
+                    onChanged: _priority == 'critical'
+                        ? null
+                        : (v) => setState(() => _voiceReminderEnabled = v),
                   ),
                   const SizedBox(height: 24),
                   SizedBox(
@@ -299,16 +383,38 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
                   ),
                   const SizedBox(height: 32),
                   const Text(
-                    'Today\'s Assigned Tasks',
+                    'Assigned tasks',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
+                  if (_assignedTasks.isEmpty)
+                    const Text('No reminders assigned yet.'),
                   ..._assignedTasks
+                      .where((t) => t.elderId == _selectedElderId)
                       .map(
                         (t) => ListTile(
                           title: Text(t.title),
                           subtitle: Text(
-                            'Status: ${t.status.toUpperCase()} | Priority: ${t.priority}',
+                            '${t.status.toUpperCase()} · ${t.priority} · ${t.recurrence}\n${t.scheduledTime?.toLocal().toString().substring(0, 16) ?? "Send now"}',
+                          ),
+                          trailing: PopupMenuButton<String>(
+                            onSelected: (action) => _taskAction(t, action),
+                            itemBuilder: (_) => [
+                              if (t.status != 'done')
+                                const PopupMenuItem(
+                                  value: 'done',
+                                  child: Text('Mark complete'),
+                                ),
+                              if (t.status != 'done')
+                                const PopupMenuItem(
+                                  value: 'snoozed',
+                                  child: Text('Snooze 30 minutes'),
+                                ),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete'),
+                              ),
+                            ],
                           ),
                         ),
                       )

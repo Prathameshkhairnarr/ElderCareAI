@@ -6,6 +6,8 @@ class AlertModel {
   final String severity;
   bool isRead;
   final DateTime createdAt;
+  final int? elderId;
+  final String? elderName;
 
   AlertModel({
     required this.id,
@@ -15,17 +17,25 @@ class AlertModel {
     required this.severity,
     required this.isRead,
     required this.createdAt,
+    this.elderId,
+    this.elderName,
   });
 
   factory AlertModel.fromJson(Map<String, dynamic> json) {
     return AlertModel(
       id: json['id'],
+      elderId: json['elder_id'],
+      elderName: json['elder_name'],
       type: json['alert_type'],
       title: json['title'],
       details: json['details'] ?? '',
       severity: json['severity'] ?? 'medium',
       isRead: json['is_read'] ?? false,
-      createdAt: DateTime.parse(json['created_at']),
+      createdAt: DateTime.parse(
+        RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(json['created_at'])
+            ? json['created_at']
+            : '${json['created_at']}Z',
+      ),
     );
   }
 }

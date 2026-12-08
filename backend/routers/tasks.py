@@ -8,7 +8,8 @@ from database.engine import get_db
 from database.models import User, Guardian, Task
 from schemas import task_schemas
 from services.auth_service import get_current_user
-from utils.phone_utils import normalize_phone
+from utils.phone_utils import normalize_phone, phone_matches
+from routers.guardian import linked_elder
 
 router = APIRouter(tags=["Tasks"])
 
@@ -22,17 +23,7 @@ def create_task(
     db: Session = Depends(get_db),
 ):
     """Guardian creates a task for their linked elder."""
-    # 1. Verify that current_user is a guardian for the specified elder_id
-    guardian_entry = (
-        db.query(Guardian)
-        .filter(Guardian.user_id == task.elder_id, Guardian.phone == normalize_phone(current_user.phone))
-        .first()
-    )
-    if not guardian_entry:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You are not authorized to assign tasks to this elder.",
-        )
+    linked_elder(task.elder_id, current_user, db)
 
     # 2. Critical priority tasks auto-enable voice reminder
     voice_reminder = task.voice_reminder_enabled
@@ -46,7 +37,7 @@ def create_task(
         task_type=task.task_type,
         description=task.description,
         icon_key=task.icon_key,
-        scheduled_time=task.scheduled_time,
+        scheduled_time=task.scheduled_time or _utcnow(),
         recurrence=task.recurrence,
         recurrence_days=task.recurrence_days,
         priority=task.priority,
@@ -69,7 +60,7 @@ def get_elder_tasks(
     if current_user.id != elder_id:
         guardian_entry = (
             db.query(Guardian)
-            .filter(Guardian.user_id == elder_id, Guardian.phone == normalize_phone(current_user.phone))
+            .filter(Guardian.user_id == elder_id, phone_matches(Guardian.phone, current_user.phone))
             .first()
         )
         if not guardian_entry:
@@ -98,7 +89,8 @@ def get_guardian_assigned_tasks(
             detail="Not authorized.",
         )
     
-    tasks = db.query(Task).filter(Task.guardian_id == guardian_id).order_by(Task.scheduled_time.asc()).all()
+    elder_ids = db.query(Guardian.user_id).filter(phone_matches(Guardian.phone, current_user.phone))
+    tasks = db.query(Task).filter(Task.guardian_id == guardian_id, Task.elder_id.in_(elder_ids)).order_by(Task.scheduled_time.asc()).all()
     
     # Calculate completion summary
     total = len(tasks)
@@ -128,10 +120,26 @@ def update_task_status(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 
+    if current_user.id != task.elder_id:
+        linked_elder(task.elder_id, current_user, db)
+    was_done = task.status == "done"
+    if was_done and update_data.status != "done":
+        raise HTTPException(status_code=400, detail="Completed tasks cannot be reopened.")
     if update_data.status:
+        task.snooze_until = None
         task.status = update_data.status
         if update_data.status == "done":
             task.completed_at = _utcnow()
+            if task.recurrence == "daily" and not was_done:
+                due = task.scheduled_time or _utcnow()
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=timezone.utc)
+                now = _utcnow()
+                due += timedelta(days=max(1, (now - due).days + 1))
+                db.add(Task(guardian_id=task.guardian_id, elder_id=task.elder_id,
+                            title=task.title, description=task.description, task_type=task.task_type,
+                            icon_key=task.icon_key, scheduled_time=due, recurrence="daily",
+                            priority=task.priority, voice_reminder_enabled=task.voice_reminder_enabled))
         elif update_data.status == "snoozed":
             mins = update_data.snooze_minutes or 30
             task.snooze_until = _utcnow() + timedelta(minutes=mins)
@@ -152,6 +160,7 @@ def delete_task(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
     
+    linked_elder(task.elder_id, current_user, db)
     db.delete(task)
     db.commit()
 
@@ -167,6 +176,9 @@ def edit_task(
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
     
+    linked_elder(task.elder_id, current_user, db)
+    if task_data.elder_id != task.elder_id:
+        raise HTTPException(status_code=400, detail="A task cannot be moved to another elder.")
     if task.status == "done":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit a completed task.")
 
@@ -174,7 +186,7 @@ def edit_task(
     task.task_type = task_data.task_type
     task.description = task_data.description
     task.icon_key = task_data.icon_key
-    task.scheduled_time = task_data.scheduled_time
+    task.scheduled_time = task_data.scheduled_time or _utcnow()
     task.recurrence = task_data.recurrence
     task.recurrence_days = task_data.recurrence_days
     task.priority = task_data.priority
@@ -201,7 +213,7 @@ def get_pending_reminders(
         .filter(Task.elder_id == elder_id)
         .filter(Task.status == "pending")
         .filter(Task.voice_reminder_enabled == True)
-        .filter(Task.scheduled_time <= now)
+        .filter((Task.scheduled_time == None) | (Task.scheduled_time <= now))
         .filter((Task.snooze_until == None) | (Task.snooze_until <= now))
         .all()
     )

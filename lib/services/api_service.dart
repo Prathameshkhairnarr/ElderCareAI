@@ -683,6 +683,27 @@ class ApiService {
     return jsonDecode(result.body) as Map<String, dynamic>;
   }
 
+  Future<List<AlertModel>> getGuardianAlerts() async {
+    final result = await _http.get(Uri.parse('$_baseUrl/guardian/alerts'), headers: _headers);
+    if (!result.isSuccess) throw Exception('Could not load shared alerts.');
+    return (jsonDecode(result.body) as List).map((a) => AlertModel.fromJson(a)).toList();
+  }
+
+  Future<bool> readElderAlert(int elderId, int alertId) async {
+    final result = await _http.patch(Uri.parse('$_baseUrl/guardian/elder/$elderId/alerts/$alertId/read'), headers: _headers, body: '{}');
+    return result.isSuccess;
+  }
+
+  Future<bool> unlinkElder(int elderId) async {
+    final result = await _http.delete(Uri.parse('$_baseUrl/guardian/elder/$elderId/link'), headers: _headers);
+    return result.isSuccess;
+  }
+
+  Future<bool> deleteTask(int taskId) async {
+    final result = await _http.delete(Uri.parse('$_baseUrl/tasks/$taskId'), headers: _headers);
+    return result.isSuccess;
+  }
+
   Future<List<ElderStatsModel>> getGuardianDashboard() async {
     try {
       final result = await _http.get(

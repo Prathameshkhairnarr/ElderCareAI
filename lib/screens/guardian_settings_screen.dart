@@ -316,7 +316,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
         _sectionLabel(context, 'Notification preferences'),
         const SizedBox(height: 8),
         Text(
-          'Saved on this device. Remote alert delivery is managed by the service.',
+          'Notifications update while the Guardian app is running and online. Allow notifications in your phone settings.',
           style: TextStyle(color: _textSec(context), fontSize: 13),
         ),
         const SizedBox(height: 12),
@@ -346,7 +346,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 icon: Icons.emergency_share_rounded,
                 iconColor: _red,
                 title: 'SOS Alerts',
-                subtitle: 'Immediate ping on Shake-to-SOS',
+                subtitle: 'Notify when a shared SOS alert arrives',
                 value: _sosAlerts,
                 onChanged: (v) {
                   setState(() => _sosAlerts = v);
@@ -371,8 +371,8 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 context: context,
                 icon: Icons.summarize_rounded,
                 iconColor: _green,
-                title: 'Daily Health Summary',
-                subtitle: 'Evening report on elder\'s activity',
+                title: 'Daily Care Summary',
+                subtitle: 'After 6 pm: elders, unread alerts and pending tasks',
                 value: _dailySummary,
                 onChanged: (v) {
                   setState(() => _dailySummary = v);
