@@ -225,6 +225,9 @@ class ElderCareApp extends StatelessWidget {
           navigatorKey: navigatorKey,
           title: 'ElderSaathi',
           debugShowCheckedModeBanner: false,
+          // Role changes replace the Material theme while login routes leave.
+          // Avoid interpolating the old ink renderer into the new role theme.
+          themeAnimationDuration: Duration.zero,
           theme: AuthService().currentUser?.role == UserRole.guardian
               ? GuardianTheme.light
               : AppTheme.lightTheme,

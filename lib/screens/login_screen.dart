@@ -22,6 +22,7 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _error;
 
   Future<void> _login() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() {
       _isLoading = true;
@@ -299,6 +300,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               SizedBox(
                                 height: 52,
                                 child: ElevatedButton(
+                                  key: const ValueKey('login-submit'),
                                   onPressed: _isLoading ? null : _login,
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: primaryColor,

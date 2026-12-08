@@ -16,6 +16,7 @@ class GuardianTaskAssignScreen extends StatefulWidget {
 class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
   final _apiService = ApiService();
   bool _isLoading = false;
+  int _step = 0;
   String? _loadError;
   List<Map<String, dynamic>> _templates = [];
   List<TaskModel> _assignedTasks = [];
@@ -159,6 +160,7 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
       _titleController.clear();
       _descriptionController.clear();
       _scheduledTime = null;
+      _step = 0;
       _loadData();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -216,6 +218,256 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
     if (ok) await _loadData();
   }
 
+  Widget _choice(
+    String title,
+    IconData icon,
+    bool selected,
+    VoidCallback action,
+  ) => Card(
+    color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
+    child: ListTile(
+      leading: Icon(icon),
+      title: Text(title),
+      trailing: Icon(selected ? Icons.check_circle : Icons.chevron_right),
+      onTap: action,
+    ),
+  );
+
+  Widget _questionFlow() {
+    final questions = [
+      'Who are we caring for?',
+      'What should we remind them?',
+      'When should we remind them?',
+      'How would you like to remind them?',
+      'Ready to send some care?',
+    ];
+    final elder = _elders.where((e) => e.id == _selectedElderId).firstOrNull;
+    final canContinue = _step == 0
+        ? elder != null
+        : _step == 1
+        ? _titleController.text.trim().isNotEmpty
+        : true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'A little care goes a long way.',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 20),
+        Row(
+          children: List.generate(
+            5,
+            (i) => Expanded(
+              child: Container(
+                height: 5,
+                margin: const EdgeInsets.only(right: 6),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  color: i <= _step
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).dividerColor,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('STEP ${_step + 1} OF 5'),
+        const SizedBox(height: 16),
+        Text(
+          questions[_step],
+          style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 20),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          alignment: Alignment.topCenter,
+          child: Column(
+            key: ValueKey(_step),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_step == 0) ...[
+                if (_elders.isEmpty)
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Your care circle is waiting. Link an elder from the Elders tab, then come back to create a reminder.',
+                      ),
+                    ),
+                  ),
+                ..._elders.map(
+                  (e) => _choice(
+                    e.elderName,
+                    Icons.person_outline,
+                    e.id == _selectedElderId,
+                    () => setState(() => _selectedElderId = e.id),
+                  ),
+                ),
+              ],
+              if (_step == 1) ...[
+                Text(
+                  'Choose an idea for ${elder?.elderName ?? "your elder"}, or write your own.',
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _templates
+                      .map(
+                        (t) => ChoiceChip(
+                          label: Text(t['title']),
+                          selected: _titleController.text == t['title'],
+                          onSelected: (_) => _applyTemplate(t),
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 18),
+                TextField(
+                  controller: _titleController,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    hintText: 'What would you like them to do?',
+                    prefixIcon: Icon(Icons.edit_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _descriptionController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    hintText: 'Add a personal note (optional)',
+                  ),
+                ),
+              ],
+              if (_step == 2) ...[
+                _choice(
+                  'Right now',
+                  Icons.bolt_outlined,
+                  _scheduledTime == null,
+                  () => setState(() => _scheduledTime = null),
+                ),
+                _choice(
+                  _scheduledTime == null
+                      ? 'Choose a date and time'
+                      : _scheduledTime.toString().substring(0, 16),
+                  Icons.schedule,
+                  _scheduledTime != null,
+                  _pickSchedule,
+                ),
+                const SizedBox(height: 20),
+                const Text('Should this become a daily routine?'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  children: ['once', 'daily']
+                      .map(
+                        (v) => ChoiceChip(
+                          label: Text(v == 'once' ? 'Just once' : 'Every day'),
+                          selected: _recurrence == v,
+                          onSelected: (_) => setState(() => _recurrence = v),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
+              if (_step == 3) ...[
+                const Text('How important is this reminder?'),
+                ...['normal', 'important', 'critical'].map(
+                  (v) => _choice(
+                    v == 'normal'
+                        ? 'A gentle nudge'
+                        : v == 'important'
+                        ? 'Important to remember'
+                        : 'Needs extra attention',
+                    Icons.notifications_outlined,
+                    _priority == v,
+                    () => setState(() {
+                      _priority = v;
+                      if (v == 'critical') _voiceReminderEnabled = true;
+                    }),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Read the reminder aloud'),
+                  subtitle: const Text(
+                    'Voice plays while the elder app is running.',
+                  ),
+                  value: _voiceReminderEnabled,
+                  onChanged: _priority == 'critical'
+                      ? null
+                      : (v) => setState(() => _voiceReminderEnabled = v),
+                ),
+              ],
+              if (_step == 4)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.favorite_outline,
+                          size: 32,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          elder?.elderName ?? '',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _titleController.text,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        if (_descriptionController.text.isNotEmpty)
+                          Text(_descriptionController.text),
+                        const SizedBox(height: 16),
+                        Text(
+                          '${_scheduledTime?.toString().substring(0, 16) ?? "Right now"} · ${_recurrence == "daily" ? "Every day" : "Just once"}',
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Priority: $_priority · Voice ${_voiceReminderEnabled ? "on" : "off"}',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        Row(
+          children: [
+            if (_step > 0)
+              TextButton(
+                onPressed: () => setState(() => _step--),
+                child: const Text('Back'),
+              ),
+            const Spacer(),
+            FilledButton.icon(
+              onPressed: !canContinue
+                  ? null
+                  : _step == 4
+                  ? _submitTask
+                  : () {
+                      FocusScope.of(context).unfocus();
+                      setState(() => _step++);
+                    },
+              icon: Icon(_step == 4 ? Icons.check : Icons.arrow_forward),
+              label: Text(_step == 4 ? 'Save reminder' : 'Continue'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -243,144 +495,7 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
                       child: const Text('Retry'),
                     ),
                   ],
-                  const Text(
-                    'Care, one task at a time.',
-                    style: TextStyle(
-                      fontSize: 29,
-                      height: 1.15,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 50,
-                    child: ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _templates.length,
-                      itemBuilder: (context, index) {
-                        final t = _templates[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 8.0),
-                          child: ActionChip(
-                            label: Text(t['title']),
-                            onPressed: () => _applyTemplate(t),
-                            backgroundColor: t['priority'] == 'critical'
-                                ? Colors.red.shade100
-                                : null,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  const Text(
-                    'Create a reminder',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<int>(
-                    value: _selectedElderId,
-                    decoration: const InputDecoration(
-                      labelText: 'For your elder',
-                    ),
-                    items: _elders
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.id,
-                            child: Text(e.elderName),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (id) => setState(() => _selectedElderId = id),
-                  ),
-                  if (_elders.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text(
-                        'Link an elder from the Elders tab before assigning a task.',
-                      ),
-                    ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _titleController,
-                    decoration: const InputDecoration(
-                      labelText: 'Task Title (e.g. Dawai lo)',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _descriptionController,
-                    decoration: const InputDecoration(
-                      labelText: 'Description (optional)',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    value: _priority,
-                    decoration: const InputDecoration(labelText: 'Priority'),
-                    items: const [
-                      DropdownMenuItem(value: 'normal', child: Text('Normal')),
-                      DropdownMenuItem(
-                        value: 'important',
-                        child: Text('Important'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'critical',
-                        child: Text('Critical 🔴'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      setState(() {
-                        _priority = v!;
-                        if (_priority == 'critical')
-                          _voiceReminderEnabled = true;
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    onPressed: _pickSchedule,
-                    icon: const Icon(Icons.schedule),
-                    label: Text(
-                      _scheduledTime == null
-                          ? 'Send now, or choose a time'
-                          : _scheduledTime.toString().substring(0, 16),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    value: _recurrence,
-                    decoration: const InputDecoration(labelText: 'Repeat'),
-                    items: const [
-                      DropdownMenuItem(value: 'once', child: Text('Once')),
-                      DropdownMenuItem(value: 'daily', child: Text('Daily')),
-                    ],
-                    onChanged: (v) => setState(() => _recurrence = v!),
-                  ),
-                  if (_scheduledTime != null)
-                    TextButton(
-                      onPressed: () => setState(() => _scheduledTime = null),
-                      child: const Text('Clear schedule · send now'),
-                    ),
-                  const SizedBox(height: 16),
-                  SwitchListTile(
-                    title: const Text('Voice Reminder Enabled'),
-                    subtitle: const Text(
-                      'Voice reminders play while the elder app is running.',
-                    ),
-                    value: _voiceReminderEnabled,
-                    onChanged: _priority == 'critical'
-                        ? null
-                        : (v) => setState(() => _voiceReminderEnabled = v),
-                  ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: _selectedElderId == null ? null : _submitTask,
-                      child: const Text('Assign Task'),
-                    ),
-                  ),
+                  _questionFlow(),
                   const SizedBox(height: 32),
                   const Text(
                     'Assigned tasks',
@@ -395,7 +510,7 @@ class _GuardianTaskAssignScreenState extends State<GuardianTaskAssignScreen> {
                         (t) => ListTile(
                           title: Text(t.title),
                           subtitle: Text(
-                            '${t.status.toUpperCase()} · ${t.priority} · ${t.recurrence}\n${t.scheduledTime?.toLocal().toString().substring(0, 16) ?? "Send now"}',
+                            '${t.status.toUpperCase()} Â· ${t.priority} Â· ${t.recurrence}\n${t.scheduledTime?.toLocal().toString().substring(0, 16) ?? "Send now"}',
                           ),
                           trailing: PopupMenuButton<String>(
                             onSelected: (action) => _taskAction(t, action),
