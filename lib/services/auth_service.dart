@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
@@ -36,7 +37,9 @@ class UserProfile {
       phone: json['phone'] as String,
       role: UserRole.values.firstWhere(
         (r) => r.name == (json['role'] as String),
-        orElse: () => UserRole.elder,
+        orElse: () => throw const FormatException(
+          'This account role is no longer supported.',
+        ),
       ),
       isActive: json['is_active'] as bool? ?? true,
       isPhoneVerified: json['is_phone_verified'] as bool? ?? true,
@@ -59,9 +62,9 @@ class UserProfile {
   };
 }
 
-enum UserRole { elder, guardian, child, admin }
+enum UserRole { elder, guardian, admin }
 
-class AuthService {
+class AuthService extends ChangeNotifier {
   // ── Singleton ────────────────────────────────────────
   static final AuthService _instance = AuthService._internal();
   factory AuthService() => _instance;
@@ -103,7 +106,11 @@ class AuthService {
     _token = prefs.getString(_tokenKey);
     final userData = prefs.getString(_userKey);
     if (userData != null) {
-      _currentUser = UserProfile.fromJson(jsonDecode(userData));
+      try {
+        _currentUser = UserProfile.fromJson(jsonDecode(userData));
+      } on FormatException {
+        await logout();
+      }
     }
   }
 
@@ -152,8 +159,10 @@ class AuthService {
 
       if (response.statusCode == 201) {
         final data = jsonDecode(response.body);
+        final user = UserProfile.fromJson(data['user']);
         _token = data['access_token'] as String;
-        _currentUser = UserProfile.fromJson(data['user']);
+        _currentUser = user;
+        notifyListeners();
 
         // Persist
         final prefs = await SharedPreferences.getInstance();
@@ -198,7 +207,9 @@ class AuthService {
             body: {'username': normalizedPhone, 'password': pin},
           )
           .timeout(
-            const Duration(seconds: 45), // Generous timeout for Render free tier cold-starts
+            const Duration(
+              seconds: 45,
+            ), // Generous timeout for Render free tier cold-starts
             onTimeout: () {
               throw Exception(
                 'Connection timed out. The server was waking up, please click Sign In again.',
@@ -213,8 +224,10 @@ class AuthService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        final user = UserProfile.fromJson(data['user']);
         _token = data['access_token'] as String;
-        _currentUser = UserProfile.fromJson(data['user']);
+        _currentUser = user;
+        notifyListeners();
 
         // Persist
         final prefs = await SharedPreferences.getInstance();
@@ -288,10 +301,7 @@ class AuthService {
           .post(
             Uri.parse('$_baseUrl/auth/reset-pin'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'phone': normalizedPhone,
-              'new_pin': newPin,
-            }),
+            body: jsonEncode({'phone': normalizedPhone, 'new_pin': newPin}),
           )
           .timeout(const Duration(seconds: 15));
 
@@ -324,6 +334,7 @@ class AuthService {
   Future<void> logout() async {
     _token = null;
     _currentUser = null;
+    notifyListeners();
     final prefs = await SharedPreferences.getInstance();
 
     // Clear Auth

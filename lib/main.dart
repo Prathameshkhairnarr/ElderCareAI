@@ -18,9 +18,9 @@ import 'app_routes.dart';
 import 'dart:async';
 
 import 'screens/login_screen.dart';
+import 'guardian_theme.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/guardian_dashboard_screen.dart';
-import 'screens/child_dashboard_screen.dart';
 
 void main() {
   runZonedGuarded(
@@ -84,7 +84,10 @@ void main() {
             Permission.location,
           ].request();
         } catch (e) {
-          AppLogger.warn(LogCategory.lifecycle, 'Master permission request error: $e');
+          AppLogger.warn(
+            LogCategory.lifecycle,
+            'Master permission request error: $e',
+          );
         }
 
         // Load the verified-sender list before the listener starts, so the
@@ -94,11 +97,15 @@ void main() {
           final prefs = await SharedPreferences.getInstance();
           await SmsIntelligence.warmUp(
             promotedHeaders:
-                (prefs.getStringList('user_promoted_dlt_headers') ?? []).toSet(),
+                (prefs.getStringList('user_promoted_dlt_headers') ?? [])
+                    .toSet(),
           );
           AppLogger.info(LogCategory.sms, 'SMS intelligence warmed up');
         } catch (e) {
-          AppLogger.warn(LogCategory.sms, 'SMS intelligence warm-up failed: $e');
+          AppLogger.warn(
+            LogCategory.sms,
+            'SMS intelligence warm-up failed: $e',
+          );
         }
 
         try {
@@ -113,7 +120,10 @@ void main() {
         try {
           await _initNonCriticalServices();
         } catch (e) {
-          AppLogger.error(LogCategory.lifecycle, 'Non-critical init failed: $e');
+          AppLogger.error(
+            LogCategory.lifecycle,
+            'Non-critical init failed: $e',
+          );
         }
       }
 
@@ -128,7 +138,10 @@ void main() {
       try {
         await SettingsService().init().timeout(const Duration(seconds: 3));
       } catch (e) {
-        AppLogger.warn(LogCategory.lifecycle, 'Early SettingsService Init Failed: $e');
+        AppLogger.warn(
+          LogCategory.lifecycle,
+          'Early SettingsService Init Failed: $e',
+        );
       }
 
       unawaited(_runAsyncInitializations());
@@ -148,8 +161,6 @@ void main() {
       if (auth.isLoggedIn && auth.currentUser != null) {
         if (auth.currentUser!.role == UserRole.guardian) {
           homeWidget = const GuardianDashboardScreen();
-        } else if (auth.currentUser!.role == UserRole.child) {
-          homeWidget = const ChildDashboardScreen();
         } else {
           homeWidget = const DashboardScreen();
         }
@@ -178,8 +189,6 @@ Future<void> _initNonCriticalServices() async {
     AppLogger.warn(LogCategory.shake, 'ShakeDetector Init Failed: $e');
   }
 
-
-
   // Permissions (non-blocking)
   // Notifications and location are now handled in the master batch.
   try {
@@ -198,10 +207,7 @@ Future<void> _initNonCriticalServices() async {
   } catch (e) {
     AppLogger.warn(LogCategory.risk, 'RiskScoreProvider Init Failed: $e');
   }
-
 }
-
-
 
 class ElderCareApp extends StatelessWidget {
   static final GlobalKey<NavigatorState> navigatorKey =
@@ -213,14 +219,18 @@ class ElderCareApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: SettingsService(),
+      animation: Listenable.merge([SettingsService(), AuthService()]),
       builder: (context, child) {
         return MaterialApp(
           navigatorKey: navigatorKey,
           title: 'ElderSaathi',
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.lightTheme,
-          darkTheme: AppTheme.darkTheme,
+          theme: AuthService().currentUser?.role == UserRole.guardian
+              ? GuardianTheme.light
+              : AppTheme.lightTheme,
+          darkTheme: AuthService().currentUser?.role == UserRole.guardian
+              ? GuardianTheme.dark
+              : AppTheme.darkTheme,
           themeMode: SettingsService().themeMode,
           home: homeWidget,
           onGenerateRoute: AppRoutes.generateRoute,

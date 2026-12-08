@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/guardian_model.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../app_colors.dart';
 
 class GuardianSetupScreen extends StatefulWidget {
   const GuardianSetupScreen({Key? key}) : super(key: key);
@@ -27,14 +28,21 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
   ];
 
   // ── Theme tokens ──
-  static const _bg = Color(0xFF0D0F1F);
-  static const _surface = Color(0xFF1A1D2E);
-  static const _blue = Color(0xFF3B82F6);
-  static const _textPri = Colors.white;
-  static const _textSec = Color(0xFFB0B3C1);
-  static const _green = Color(0xFF22C55E);
-  static const _amber = Color(0xFFF59E0B);
-  static const _red = Color(0xFFEF4444);
+  //
+  // This screen carried an entirely different palette from the rest of the
+  // app — a Tailwind-style set (blue 3B82F6, green 22C55E, amber F59E0B,
+  // red EF4444, background 0D0F1F) against the app's cyan/neon dark theme
+  // (4FC3F7 / 00E676 / FFB74D / FF5252 / 12122A). Guardian linking therefore
+  // looked like a different product. Now it reads the shared tokens, so it
+  // matches the elder screens and follows light/dark.
+  Color get _bg => context.colors.background;
+  Color get _surface => context.colors.elevatedSurface;
+  Color get _blue => context.scheme.primary;
+  Color get _textPri => context.colors.textPrimary;
+  Color get _textSec => context.colors.textSecondary;
+  Color get _green => context.colors.success;
+  Color get _amber => context.colors.warning;
+  Color get _red => context.colors.danger;
 
   static const _avatarColors = [
     Color(0xFF3B82F6),
@@ -129,19 +137,19 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
     _addLog("You sent an 'I am Safe' ping.");
   }
 
-  void _inviteChildApp() {
+  void _inviteGuardianApp() {
     // Show mock dialog
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: _surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Invite to Guardian App', style: TextStyle(color: _textPri)),
+        title: Text('Invite to Guardian App', style: TextStyle(color: _textPri)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Your guardians can download the Child Profile App to monitor your safety automatically.',
               style: TextStyle(color: _textSec, fontSize: 13),
             ),
@@ -149,7 +157,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: _bg, borderRadius: BorderRadius.circular(12)),
-              child: const Row(
+              child: Row(
                 children: [
                   Icon(Icons.link_rounded, color: _blue, size: 20),
                   SizedBox(width: 8),
@@ -162,7 +170,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close', style: TextStyle(color: _textSec)),
+            child: Text('Close', style: TextStyle(color: _textSec)),
           ),
           ElevatedButton(
             onPressed: () {
@@ -183,11 +191,11 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       builder: (ctx) => AlertDialog(
         backgroundColor: _surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Remove Guardian', style: TextStyle(color: _textPri, fontWeight: FontWeight.w700)),
-        content: Text('Remove $name? They won\'t receive alerts anymore.', style: const TextStyle(color: _textSec)),
+        title: Text('Remove Guardian', style: TextStyle(color: _textPri, fontWeight: FontWeight.w700)),
+        content: Text('Remove $name? They won\'t receive alerts anymore.', style: TextStyle(color: _textSec)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel', style: TextStyle(color: _textSec))),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove', style: TextStyle(color: _red))),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: TextStyle(color: _textSec))),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Remove', style: TextStyle(color: _red))),
         ],
       ),
     );
@@ -248,7 +256,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
                 right: 20,
                 top: 24,
               ),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 color: _surface,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
               ),
@@ -258,7 +266,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text('Add New Guardian', style: TextStyle(color: _textPri, fontSize: 20, fontWeight: FontWeight.bold)),
+                    Text('Add New Guardian', style: TextStyle(color: _textPri, fontSize: 20, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 20),
                     _formField(controller: nameCon, label: 'Full Name', icon: Icons.person_rounded, validator: (v) => v!.trim().isEmpty ? 'Enter name' : null),
                     const SizedBox(height: 14),
@@ -291,16 +299,16 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       controller: controller,
       keyboardType: keyboard,
       validator: validator,
-      style: const TextStyle(color: _textPri, fontSize: 15),
+      style: TextStyle(color: _textPri, fontSize: 15),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: _textSec, fontSize: 14),
+        labelStyle: TextStyle(color: _textSec, fontSize: 14),
         prefixIcon: Icon(icon, color: _textSec, size: 20),
         filled: true,
         fillColor: _bg,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.white.withOpacity(0.1))),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.white.withOpacity(0.1))),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: _blue, width: 1.5)),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1))),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1))),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: _blue, width: 1.5)),
       ),
     );
   }
@@ -315,10 +323,10 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
         backgroundColor: _bg,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20, color: _textPri),
+          icon: Icon(Icons.arrow_back_ios_new_rounded, size: 20, color: _textPri),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text('Guardian Hub', style: TextStyle(color: _textPri, fontSize: 20, fontWeight: FontWeight.w700)),
+        title: Text('Guardian Hub', style: TextStyle(color: _textPri, fontSize: 20, fontWeight: FontWeight.w700)),
         bottom: TabBar(
           controller: _tabController,
           indicatorColor: _blue,
@@ -332,7 +340,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
         ),
       ),
       body: _isLoading && _guardians.isEmpty
-          ? const Center(child: CircularProgressIndicator(color: _blue))
+          ? Center(child: CircularProgressIndicator(color: _blue))
           : TabBarView(
               controller: _tabController,
               children: [
@@ -363,11 +371,11 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
             child: Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [_green.withOpacity(0.2), _green.withOpacity(0.05)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+                gradient: LinearGradient(colors: [_green.withValues(alpha: 0.2), _green.withValues(alpha: 0.05)], begin: Alignment.topLeft, end: Alignment.bottomRight),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: _green.withOpacity(0.3)),
+                border: Border.all(color: _green.withValues(alpha: 0.3)),
               ),
-              child: const Row(
+              child: Row(
                 children: [
                   Icon(Icons.check_circle_rounded, color: _green, size: 36),
                   SizedBox(width: 16),
@@ -393,29 +401,29 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
             decoration: BoxDecoration(
               color: _surface,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: _blue.withOpacity(0.2)),
+              border: Border.all(color: _blue.withValues(alpha: 0.2)),
             ),
             child: Row(
               children: [
                 Container(
                   padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: _blue.withOpacity(0.1), shape: BoxShape.circle),
-                  child: const Icon(Icons.phonelink_ring_rounded, color: _blue, size: 24),
+                  decoration: BoxDecoration(color: _blue.withValues(alpha: 0.1), shape: BoxShape.circle),
+                  child: Icon(Icons.phonelink_ring_rounded, color: _blue, size: 24),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text("Guardian Companion App", style: TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 14)),
+                      Text("Guardian Companion App", style: TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 14)),
                       const SizedBox(height: 2),
-                      const Text("Let them monitor via the Child App.", style: TextStyle(color: _textSec, fontSize: 12)),
+                      Text("Let them monitor via the Child App.", style: TextStyle(color: _textSec, fontSize: 12)),
                     ],
                   ),
                 ),
                 TextButton(
-                  onPressed: _inviteChildApp,
-                  child: const Text("Invite", style: TextStyle(color: _blue, fontWeight: FontWeight.bold)),
+                  onPressed: _inviteGuardianApp,
+                  child: Text("Invite", style: TextStyle(color: _blue, fontWeight: FontWeight.bold)),
                 )
               ],
             ),
@@ -423,11 +431,11 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
           const SizedBox(height: 24),
 
           // Guardians List
-          const Text("Active Guardians", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
+          Text("Active Guardians", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 16),
           
           if (_guardians.isEmpty)
-            const Center(
+            Center(
               child: Padding(
                 padding: EdgeInsets.all(40.0),
                 child: Text("No guardians added yet.", style: TextStyle(color: _textSec)),
@@ -444,12 +452,12 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
               decoration: BoxDecoration(
                 color: _surface,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: g.isPrimary ? _amber.withOpacity(0.4) : Colors.white.withOpacity(0.05)),
+                border: Border.all(color: g.isPrimary ? _amber.withValues(alpha: 0.4) : Colors.white.withValues(alpha: 0.05)),
               ),
               child: Row(
                 children: [
                   CircleAvatar(
-                    backgroundColor: color.withOpacity(0.15),
+                    backgroundColor: color.withValues(alpha: 0.15),
                     radius: 24,
                     child: Text(g.name[0].toUpperCase(), style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 18)),
                   ),
@@ -460,24 +468,24 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
                       children: [
                         Row(
                           children: [
-                            Text(g.name, style: const TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 16)),
+                            Text(g.name, style: TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 16)),
                             if (g.isPrimary) ...[
                               const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(color: _amber.withOpacity(0.15), borderRadius: BorderRadius.circular(6)),
-                                child: const Text('Primary', style: TextStyle(color: _amber, fontSize: 10, fontWeight: FontWeight.bold)),
+                                decoration: BoxDecoration(color: _amber.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(6)),
+                                child: Text('Primary', style: TextStyle(color: _amber, fontSize: 10, fontWeight: FontWeight.bold)),
                               ),
                             ]
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text(g.phone, style: const TextStyle(color: _textSec, fontSize: 13)),
+                        Text(g.phone, style: TextStyle(color: _textSec, fontSize: 13)),
                       ],
                     ),
                   ),
                   IconButton(
-                    icon: Icon(Icons.delete_outline, color: _red.withOpacity(0.8)),
+                    icon: Icon(Icons.delete_outline, color: _red.withValues(alpha: 0.8)),
                     onPressed: () => _deleteGuardian(g.id, g.name),
                   ),
                 ],
@@ -497,9 +505,9 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text("Emergency Escalation Protocol", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
+          Text("Emergency Escalation Protocol", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 10),
-          const Text("When you trigger an SOS, our system immediately contacts your guardians in this specific order:", style: TextStyle(color: _textSec, fontSize: 14, height: 1.5)),
+          Text("When you trigger an SOS, our system immediately contacts your guardians in this specific order:", style: TextStyle(color: _textSec, fontSize: 14, height: 1.5)),
           const SizedBox(height: 30),
           
           _buildFlowStep(icon: Icons.sos_rounded, color: _red, title: "1. SOS Activated", subtitle: "You tap the SOS button or a severe fall is detected."),
@@ -520,13 +528,13 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       decoration: BoxDecoration(
         color: _surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: isPrimary ? _amber.withOpacity(0.3) : Colors.white.withOpacity(0.05)),
+        border: Border.all(color: isPrimary ? _amber.withValues(alpha: 0.3) : Colors.white.withValues(alpha: 0.05)),
       ),
       child: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: color.withOpacity(0.15), shape: BoxShape.circle),
+            decoration: BoxDecoration(color: color.withValues(alpha: 0.15), shape: BoxShape.circle),
             child: Icon(icon, color: color, size: 24),
           ),
           const SizedBox(width: 16),
@@ -534,9 +542,9 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 15)),
+                Text(title, style: TextStyle(color: _textPri, fontWeight: FontWeight.bold, fontSize: 15)),
                 const SizedBox(height: 4),
-                Text(subtitle, style: const TextStyle(color: _textSec, fontSize: 13, height: 1.3)),
+                Text(subtitle, style: TextStyle(color: _textSec, fontSize: 13, height: 1.3)),
               ],
             ),
           )
@@ -548,15 +556,15 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
   Widget _buildFlowConnector({String? label}) {
     return Column(
       children: [
-        Container(width: 2, height: 15, color: _textSec.withOpacity(0.3)),
+        Container(width: 2, height: 15, color: _textSec.withValues(alpha: 0.3)),
         if (label != null)
           Container(
             margin: const EdgeInsets.symmetric(vertical: 4),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(color: _bg, borderRadius: BorderRadius.circular(10), border: Border.all(color: _textSec.withOpacity(0.2))),
-            child: Text(label, style: const TextStyle(color: _textSec, fontSize: 11)),
+            decoration: BoxDecoration(color: _bg, borderRadius: BorderRadius.circular(10), border: Border.all(color: _textSec.withValues(alpha: 0.2))),
+            child: Text(label, style: TextStyle(color: _textSec, fontSize: 11)),
           ),
-        Container(width: 2, height: 15, color: _textSec.withOpacity(0.3)),
+        Container(width: 2, height: 15, color: _textSec.withValues(alpha: 0.3)),
       ],
     );
   }
@@ -567,9 +575,9 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text("Access Controls", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
+          Text("Access Controls", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          const Text("Decide what information each guardian can see.", style: TextStyle(color: _textSec, fontSize: 14)),
+          Text("Decide what information each guardian can see.", style: TextStyle(color: _textSec, fontSize: 14)),
           const SizedBox(height: 20),
 
           ..._guardians.map((g) {
@@ -580,8 +588,8 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
               child: Theme(
                 data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
                 child: ExpansionTile(
-                  title: Text(g.name, style: const TextStyle(color: _textPri, fontWeight: FontWeight.bold)),
-                  subtitle: const Text("Manage Permissions", style: TextStyle(color: _textSec, fontSize: 12)),
+                  title: Text(g.name, style: TextStyle(color: _textPri, fontWeight: FontWeight.bold)),
+                  subtitle: Text("Manage Permissions", style: TextStyle(color: _textSec, fontSize: 12)),
                   children: [
                     _buildToggleRow("Receive SOS Alerts", Icons.sos_rounded, _red, prefs['sos'] ?? true, (val) => _updatePref(g.id, 'sos', val)),
                     _buildToggleRow("Live Location Tracking", Icons.location_on_rounded, _blue, prefs['location'] ?? true, (val) => _updatePref(g.id, 'location', val)),
@@ -597,7 +605,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
           const Divider(color: Colors.white10),
           const SizedBox(height: 20),
           
-          const Text("Activity Log", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
+          Text("Activity Log", style: TextStyle(color: _textPri, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 16),
 
           ..._activityLog.map((log) => Padding(
@@ -608,7 +616,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
                 Container(
                   margin: const EdgeInsets.only(top: 4),
                   width: 8, height: 8,
-                  decoration: const BoxDecoration(color: _blue, shape: BoxShape.circle),
+                  decoration: BoxDecoration(color: _blue, shape: BoxShape.circle),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -617,7 +625,7 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
                     children: [
                       Text(log["msg"]!, style: const TextStyle(color: Colors.white70, fontSize: 14)),
                       const SizedBox(height: 2),
-                      Text(log["time"]!, style: const TextStyle(color: _textSec, fontSize: 11)),
+                      Text(log["time"]!, style: TextStyle(color: _textSec, fontSize: 11)),
                     ],
                   ),
                 ),
@@ -635,14 +643,14 @@ class _GuardianSetupScreenState extends State<GuardianSetupScreen> with SingleTi
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          Icon(icon, color: color.withOpacity(0.8), size: 18),
+          Icon(icon, color: color.withValues(alpha: 0.8), size: 18),
           const SizedBox(width: 12),
           Expanded(child: Text(title, style: const TextStyle(color: Colors.white70, fontSize: 14))),
           Switch(
             value: value,
             onChanged: onChanged,
             activeColor: color,
-            activeTrackColor: color.withOpacity(0.3),
+            activeTrackColor: color.withValues(alpha: 0.3),
             inactiveTrackColor: Colors.white10,
             inactiveThumbColor: _textSec,
           ),

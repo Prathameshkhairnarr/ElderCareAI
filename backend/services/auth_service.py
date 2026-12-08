@@ -98,6 +98,8 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
+    if user.role not in ("elder", "guardian", "admin"):
+        raise HTTPException(status_code=403, detail="This account role is no longer supported.")
     return user
 
 

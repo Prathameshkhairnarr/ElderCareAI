@@ -29,7 +29,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 class ApiConfig {
   ApiConfig._();
 
-  static const String baseUrl = 'https://eldercareai-1.onrender.com';
+  static const String baseUrl = 'https://eldercare-veda.duckdns.org';
 
   /// Read a key from the environment, tolerating an unloaded dotenv.
   ///
@@ -91,8 +91,6 @@ class ApiConfig {
   /// Hard cap on generated tokens per voice reply (medium 2-3 Devanagari/English sentences).
   static const int freeModelMaxOutputTokens = 140;
 
-  /// Hard cap on generated tokens for the child companion brain.
-  static const int freeModelChildMaxOutputTokens = 120;
 
   /// Only the most recent turns are sent back to the model.
   static const int freeModelHistoryTurns = 2;

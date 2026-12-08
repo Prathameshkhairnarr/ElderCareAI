@@ -4,7 +4,6 @@ import '../services/health_profile_service.dart';
 import '../widgets/page_transition.dart';
 import 'dashboard_screen.dart';
 import 'guardian_dashboard_screen.dart';
-import 'child_dashboard_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -28,7 +27,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _error;
 
   // Simple role list
-  final List<String> _roles = ['elder', 'guardian', 'child'];
+  final List<String> _roles = ['elder', 'guardian'];
   final List<String> _genders = ['male', 'female', 'other'];
 
   @override
@@ -67,20 +66,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
           try {
             final hpService = HealthProfileService();
             final current = await hpService.load();
-            await hpService.save(current.copyWith(
-              dateOfBirth: _selectedDob,
-              gender: _selectedGender,
-            ));
+            await hpService.save(
+              current.copyWith(
+                dateOfBirth: _selectedDob,
+                gender: _selectedGender,
+              ),
+            );
           } catch (_) {}
         }
         if (_selectedRole == 'guardian') {
           Navigator.of(context).pushAndRemoveUntil(
             PageTransition(page: const GuardianDashboardScreen()),
-            (route) => false,
-          );
-        } else if (_selectedRole == 'child') {
-          Navigator.of(context).pushAndRemoveUntil(
-            PageTransition(page: const ChildDashboardScreen()),
             (route) => false,
           );
         } else {
@@ -108,16 +104,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-    final primaryColor = isDark ? const Color(0xFF4FC3F7) : const Color(0xFF2E7D32);
+    final primaryColor = isDark
+        ? const Color(0xFF4FC3F7)
+        : const Color(0xFF2E7D32);
 
     final bgGradient = isDark
         ? const [Color(0xFF1A1A2E), Color(0xFF16213E), Color(0xFF0F3460)]
         : const [Color(0xFFF0FAF4), Color(0xFFE1F5E8), Color(0xFFC8EBD5)];
     final textPrimary = isDark ? Colors.white : const Color(0xFF11291A);
-    final textSecondary = isDark ? Colors.white.withValues(alpha: 0.6) : const Color(0xFF1A3825).withValues(alpha: 0.7);
-    final cardBg = isDark
-        ? Colors.white.withValues(alpha: 0.05)
-        : Colors.white;
+    final textSecondary = isDark
+        ? Colors.white.withValues(alpha: 0.6)
+        : const Color(0xFF1A3825).withValues(alpha: 0.7);
+    final cardBg = isDark ? Colors.white.withValues(alpha: 0.05) : Colors.white;
     final cardBorder = isDark
         ? Colors.white.withValues(alpha: 0.1)
         : const Color(0xFFB9DEC8);
@@ -127,8 +125,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final inputBorder = isDark
         ? Colors.white.withValues(alpha: 0.1)
         : const Color(0xFFC8E6D3);
-    final inputLabelColor = isDark ? Colors.white.withValues(alpha: 0.5) : const Color(0xFF456D55);
-    final iconSuffixColor = isDark ? Colors.white.withValues(alpha: 0.38) : const Color(0xFF679078);
+    final inputLabelColor = isDark
+        ? Colors.white.withValues(alpha: 0.5)
+        : const Color(0xFF456D55);
+    final iconSuffixColor = isDark
+        ? Colors.white.withValues(alpha: 0.38)
+        : const Color(0xFF679078);
     final dropdownColor = isDark ? const Color(0xFF16213E) : Colors.white;
 
     return Scaffold(
@@ -143,7 +145,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           fontWeight: FontWeight.bold,
         ),
       ),
-      backgroundColor: isDark ? const Color(0xFF1A1A2E) : const Color(0xFFF0FAF4),
+      backgroundColor: isDark
+          ? const Color(0xFF1A1A2E)
+          : const Color(0xFFF0FAF4),
       extendBodyBehindAppBar: true,
       body: Container(
         height: double.infinity,
@@ -179,10 +183,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   const SizedBox(height: 8),
                   Text(
                     'Join ElderSaathi today',
-                    style: TextStyle(
-                      color: textSecondary,
-                      fontSize: 14,
-                    ),
+                    style: TextStyle(color: textSecondary, fontSize: 14),
                   ),
                   const SizedBox(height: 32),
 
@@ -273,7 +274,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             onTap: () async {
                               final picked = await showDatePicker(
                                 context: context,
-                                initialDate: _selectedDob ?? DateTime(1960, 1, 1),
+                                initialDate:
+                                    _selectedDob ?? DateTime(1960, 1, 1),
                                 firstDate: DateTime(1900),
                                 lastDate: DateTime.now(),
                                 helpText: 'Select Date of Birth',
@@ -295,11 +297,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                               child: Row(
                                 children: [
-                                    Icon(
-                                      Icons.cake_rounded,
-                                      color: primaryColor,
-                                      size: 20,
-                                    ),
+                                  Icon(
+                                    Icons.cake_rounded,
+                                    color: primaryColor,
+                                    size: 20,
+                                  ),
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Text(
@@ -401,7 +403,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               onPressed: _isLoading ? null : _handleRegister,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: primaryColor,
-                                foregroundColor: isDark ? const Color(0xFF1A1A2E) : Colors.white,
+                                foregroundColor: isDark
+                                    ? const Color(0xFF1A1A2E)
+                                    : Colors.white,
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(14),
                                 ),
@@ -412,7 +416,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                       height: 24,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.5,
-                                        color: isDark ? const Color(0xFF1A1A2E) : Colors.white,
+                                        color: isDark
+                                            ? const Color(0xFF1A1A2E)
+                                            : Colors.white,
                                       ),
                                     )
                                   : const Text(

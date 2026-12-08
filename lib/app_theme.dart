@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import 'app_colors.dart';
+
 class AppTheme {
   static const _primary = Color(0xFF4FC3F7);
   static const _primaryLight = Color(0xFF2E7D32);
@@ -64,6 +66,7 @@ class AppTheme {
           vertical: 16,
         ),
       ),
+      extensions: const <ThemeExtension<dynamic>>[AppColors.dark],
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -82,6 +85,7 @@ class AppTheme {
         onSurface: const Color(0xFF11291A),
       ),
       scaffoldBackgroundColor: const Color(0xFFF0FAF4),
+      extensions: const <ThemeExtension<dynamic>>[AppColors.light],
       appBarTheme: AppBarTheme(
         backgroundColor: const Color(0xFFF0FAF4),
         foregroundColor: const Color(0xFF11291A),

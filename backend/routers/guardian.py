@@ -16,6 +16,63 @@ from utils.phone_utils import normalize_phone
 router = APIRouter(tags=["Guardian"])
 
 
+def linked_elder(elder_id: int, current_user: User, db: Session) -> User:
+    """Resolve the subject before any guardian read or mutation."""
+    if current_user.role != "guardian":
+        raise HTTPException(status_code=403, detail="Guardian account required")
+    link = db.query(Guardian).filter(
+        Guardian.user_id == elder_id,
+        Guardian.phone == normalize_phone(current_user.phone),
+    ).first()
+    elder = db.query(User).filter(User.id == elder_id, User.role == "elder").first()
+    if link is None or elder is None:
+        raise HTTPException(status_code=403, detail="Elder is not in your care circle")
+    return elder
+
+
+@router.get("/guardian/elder/{elder_id}/care")
+def get_elder_care(elder_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from routers.health import get_health_profile, get_health_summary
+    from routers.medication import get_user_medications, get_prescriptions
+    from schemas.medication_schemas import UserMedicationResponse, PrescriptionResponse
+    from schemas.health_schemas import VitalResponse
+    elder = linked_elder(elder_id, current_user, db)
+    summary = get_health_summary(current_user=elder, db=db)
+    return {
+        "guardians": [guardian_schemas.GuardianResponse.model_validate(g).model_dump(mode="json") for g in db.query(Guardian).filter(Guardian.user_id == elder_id).all()],
+        "profile": get_health_profile(current_user=elder, db=db).model_dump(mode="json"),
+        "summary": {name: VitalResponse.model_validate(value).model_dump(mode="json") if value is not None else None
+                    for name in type(summary).model_fields for value in [getattr(summary, name)]},
+        "medications": [UserMedicationResponse.model_validate(m).model_dump(mode="json") for m in get_user_medications(current_user=elder, db=db)],
+        "prescriptions": [PrescriptionResponse.model_validate(p).model_dump(mode="json") for p in get_prescriptions(current_user=elder, db=db)],
+    }
+
+
+from schemas.medication_schemas import UserMedicationCreate, UserMedicationResponse
+from schemas.health_schemas import HealthProfileCreate, HealthProfileResponse
+
+
+@router.post("/guardian/elder/{elder_id}/medications", response_model=UserMedicationResponse)
+def add_elder_medication(elder_id: int, body: UserMedicationCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from routers.medication import add_user_medication
+    elder = linked_elder(elder_id, current_user, db)
+    return add_user_medication(medication=body, current_user=elder, db=db)
+
+
+@router.delete("/guardian/elder/{elder_id}/medications/{med_id}", status_code=204)
+def remove_elder_medication(elder_id: int, med_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from routers.medication import delete_user_medication
+    elder = linked_elder(elder_id, current_user, db)
+    return delete_user_medication(med_id=med_id, current_user=elder, db=db)
+
+
+@router.post("/guardian/elder/{elder_id}/profile", response_model=HealthProfileResponse)
+def update_elder_profile(elder_id: int, body: HealthProfileCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from routers.health import upsert_health_profile
+    elder = linked_elder(elder_id, current_user, db)
+    return upsert_health_profile(body=body, current_user=elder, db=db)
+
+
 @router.post("/guardians", response_model=guardian_schemas.GuardianResponse, status_code=status.HTTP_201_CREATED)
 def add_guardian(
     guardian: guardian_schemas.GuardianCreate,
@@ -68,10 +125,12 @@ def link_elder(
     db: Session = Depends(get_db),
 ):
     """Link an existing Elder profile to the current Guardian."""
+    if current_user.role != "guardian":
+        raise HTTPException(status_code=403, detail="Guardian account required")
     normalized_elder_phone = normalize_phone(req.elder_phone)
     elder = db.query(User).filter(User.phone == normalized_elder_phone).first()
     
-    if not elder:
+    if not elder or elder.role != "elder":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User with this phone number not found. They must install the app first."
@@ -155,7 +214,7 @@ def get_guardian_dashboard(
 
     for entry in guardian_entries:
         elder = entry.user # The User object (Elder) via relationship
-        if not elder:
+        if not elder or elder.role != "elder":
             continue
 
         # Get Risk Score — through the same accessor the elder's own /risk
