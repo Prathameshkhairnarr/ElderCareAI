@@ -580,6 +580,9 @@ class _VoiceAssistantCardState extends State<_VoiceAssistantCard>
       case VoiceState.listening:
         return ('Listening…', const Color(0xFFEF5350), Icons.mic_rounded);
       case VoiceState.processing:
+        if (_vc.isPreparingVoice) {
+          return ('Preparing voice…', const Color(0xFF26A69A), Icons.graphic_eq_rounded);
+        }
         return ('Thinking…', const Color(0xFF7C4DFF), Icons.psychology_rounded);
       case VoiceState.speaking:
         return ('Speaking…', const Color(0xFF26A69A), Icons.volume_up_rounded);

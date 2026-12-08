@@ -160,7 +160,7 @@ class VoiceEngine {
     _totalCalls++;
     _isSpeaking = true;
 
-    // ── Primary: ElevenLabs (Simran) — warm, concerned Hindi/English neural voice ──
+    // ── Primary: ElevenLabs (Simran) — exact same expressive Hindi/English voice ──
     if (_elevenLabs.isConfigured && !_elevenLabsBlocked) {
       final ok = await _tryElevenLabs(
         text,
@@ -178,12 +178,13 @@ class VoiceEngine {
       }
     }
 
-    // ── Secondary: Edge TTS — hi-IN-SwaraNeural / en-IN-NeerjaNeural ──
+    // ── Secondary fallback: Edge TTS (with emotion prosody) ──
     if (!_edgeTtsBlocked) {
       final success = await _tryEdgeTts(
         text,
         locale,
         epoch,
+        emotion: emotion,
         onPlaybackStarted: onPlaybackStarted,
       );
       if (_disposed || epoch != _speechEpoch) {
@@ -199,12 +200,16 @@ class VoiceEngine {
     // ── Fallback: on-device Google neural TTS (reads Devanagari natively) ──
     AppLogger.warn(
       LogCategory.lifecycle,
-      '[VOICE] Edge TTS unavailable → using on-device flutter_tts (hi-IN/en-IN)',
+      '[VOICE] Cloud TTS unavailable → using on-device flutter_tts (hi-IN/en-IN)',
     );
     try {
       if (!_disposed && epoch == _speechEpoch) {
         onPlaybackStarted?.call();
-        await _tts.speakInLanguage(text, locale);
+        if (emotion == EmotionTag.neutral) {
+          await _tts.speakInLanguage(text, locale);
+        } else {
+          await _tts.speakWithEmotion(text, locale, emotion);
+        }
       }
     } catch (e) {
       AppLogger.warn(LogCategory.lifecycle, '[VOICE] Device TTS failed: $e');
@@ -236,47 +241,89 @@ class VoiceEngine {
   //  EDGE TTS ENGINE (PRIMARY — replaces Azure)
   // ══════════════════════════════════════════════════════
 
+  /// Split [text] into `(firstSentence, rest)` for parallel pipelined TTS
+  /// so playback starts as soon as the first sentence is ready.
+  static (String, String?) _splitFirstSentence(String text) {
+    final trimmed = text.trim();
+    final match = RegExp(r'^(.{12,}?[.!?।])\s+(.{12,})$', dotAll: true)
+        .firstMatch(trimmed);
+    if (match == null) return (trimmed, null);
+    return (match.group(1)!.trim(), match.group(2)!.trim());
+  }
+
   /// Attempt to synthesize and play via Edge TTS (free Microsoft Neural voices).
-  /// Same voices as Azure but no subscription key needed.
-  /// Returns true on success, false on any failure (triggering next fallback).
+  /// Modulates prosody by [emotion] and pipelines multi-sentence replies so
+  /// playback begins as soon as sentence 1 arrives.
   Future<bool> _tryEdgeTts(
     String text,
     String locale,
     int epoch, {
+    EmotionTag emotion = EmotionTag.neutral,
     VoidCallback? onPlaybackStarted,
   }) async {
     final stopwatch = Stopwatch()..start();
 
-    // Always use SwaraNeural — the only voice we want
     final detectedLang = locale.startsWith('hi')
         ? DetectedLanguage.hindi
         : DetectedLanguage.english;
-    final voiceName = detectedLang == DetectedLanguage.hindi
-        ? 'hi-IN-SwaraNeural'
-        : 'en-IN-NeerjaNeural';
+    final voiceName = isMaleVoice
+        ? (detectedLang == DetectedLanguage.hindi
+            ? 'hi-IN-MadhurNeural'
+            : 'en-IN-PrabhatNeural')
+        : (detectedLang == DetectedLanguage.hindi
+            ? 'hi-IN-SwaraNeural'
+            : 'en-IN-NeerjaExpressiveNeural');
 
     try {
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] Using Edge TTS voice=$voiceName — '
+        '[VOICE] Using Edge TTS voice=$voiceName emotion=${emotion.name} — '
         '"${text.length > 50 ? '${text.substring(0, 50)}...' : text}"',
       );
 
-      final audioBytes = await _edgeTts.synthesize(
-        text,
-        voiceName: voiceName,
-      );
-      stopwatch.stop();
-      if (_disposed || epoch != _speechEpoch) return false;
+      final (part1, part2) = _splitFirstSentence(text);
+      if (part2 != null) {
+        final future1 = _edgeTts.synthesize(
+          part1,
+          voiceName: voiceName,
+          emotion: emotion,
+        );
+        final future2 = _edgeTts.synthesize(
+          part2,
+          voiceName: voiceName,
+          emotion: emotion,
+        );
+        // Prevent unhandled error if playback cancels before future2 is awaited
+        unawaited(future2.catchError((_) => Uint8List(0)));
 
-      // ── Play the audio ──
-      await _playAudioBytes(audioBytes, onPlaybackStarted: onPlaybackStarted);
+        final bytes1 = await future1;
+        stopwatch.stop();
+        if (_disposed || epoch != _speechEpoch) return false;
+
+        await _playAudioBytes(bytes1, onPlaybackStarted: onPlaybackStarted);
+        if (_disposed || epoch != _speechEpoch) return true;
+
+        final bytes2 = await future2;
+        if (_disposed || epoch != _speechEpoch || bytes2.isEmpty) return true;
+
+        await _playAudioBytes(bytes2);
+      } else {
+        final audioBytes = await _edgeTts.synthesize(
+          part1,
+          voiceName: voiceName,
+          emotion: emotion,
+        );
+        stopwatch.stop();
+        if (_disposed || epoch != _speechEpoch) return false;
+
+        await _playAudioBytes(audioBytes, onPlaybackStarted: onPlaybackStarted);
+      }
 
       _azureSuccesses++; // reuse counter (same voices)
 
       AppLogger.info(
         LogCategory.lifecycle,
-        '[VOICE] Edge TTS playback complete — ${stopwatch.elapsedMilliseconds}ms total',
+        '[VOICE] Edge TTS playback complete — ${stopwatch.elapsedMilliseconds}ms TTFA',
       );
       return true;
     } on EdgeTtsException catch (e) {

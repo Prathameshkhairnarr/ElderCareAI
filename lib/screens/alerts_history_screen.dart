@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
+import '../app_colors.dart';
 import '../services/sms_classifier.dart';
 import 'package:intl/intl.dart';
 
@@ -164,7 +165,7 @@ class _AlertsHistoryScreenState extends State<AlertsHistoryScreen> {
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2E7D32),
+              backgroundColor: context.colors.success,
               foregroundColor: Colors.white,
             ),
             child: const Text('Confirm Not a Scam'),
@@ -203,7 +204,7 @@ class _AlertsHistoryScreenState extends State<AlertsHistoryScreen> {
                 ? '✅ Feedback recorded. Sender whitelisted to prevent false alarms!'
                 : '✅ Sender whitelisted locally.',
           ),
-          backgroundColor: const Color(0xFF2E7D32),
+          backgroundColor: context.colors.success,
         ),
       );
     }

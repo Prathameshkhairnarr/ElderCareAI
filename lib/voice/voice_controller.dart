@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'edge_tts_service.dart';
+import 'elevenlabs_service.dart';
+import 'emotion_tagger.dart';
 import 'speech_service.dart';
 import 'voice_engine.dart';
 import 'ai_brain_service.dart';
@@ -38,6 +41,7 @@ class VoiceController extends ChangeNotifier {
   bool _busy = false; // guard against rapid taps
   bool _processingInProgress =
       false; // guard against duplicate transcript processing
+  bool _preparingVoice = false; // true after AI text arrives, before audio starts
 
   /// Monotonic counter incremented whenever the user stops/ends/resets voice.
   /// Any in-flight AI or TTS work checks this epoch and aborts if stale.
@@ -83,6 +87,7 @@ class VoiceController extends ChangeNotifier {
   bool get isIdle => _state == VoiceState.idle;
   bool get isListening => _state == VoiceState.listening;
   bool get isProcessing => _state == VoiceState.processing;
+  bool get isPreparingVoice => _preparingVoice;
   bool get isSpeaking => _state == VoiceState.speaking;
   bool get hasError => _state == VoiceState.error;
 
@@ -104,7 +109,12 @@ class VoiceController extends ChangeNotifier {
       await ActionHandler.instance.loadUserName();
       await UserMemoryService.instance.load();
       _initialized = sttReady;
-      if (!sttReady) {
+      if (sttReady) {
+        // Pre-warm AI & TTS connections and med/vitals caches in background
+        unawaited(_ai.warmUp());
+        unawaited(ElevenLabsService.instance.warmUp());
+        unawaited(EdgeTtsService.instance.warmUp());
+      } else {
         _setError(
           'Microphone not available. Please grant microphone permission in Settings.',
         );
@@ -134,13 +144,16 @@ class VoiceController extends ChangeNotifier {
     if (!ready || _disposed || epoch != _turnEpoch) return;
 
     const greeting =
-        'नमस्ते! मैं वेदा हूँ, आपकी हेल्थ असिस्टेंट। '
-        'कहिए, आज मैं आपकी क्या मदद कर सकती हूँ?';
+        'नमस्ते! मैं वेदा हूँ। बताइए, आज आपकी तबीयत कैसी है? मैं क्या मदद कर सकती हूँ?';
     _response = greeting;
     _setState(VoiceState.speaking);
 
     try {
-      await _voiceEngine.speak(greeting, 'hi-IN');
+      await _voiceEngine.speakWithEmotion(
+        greeting,
+        'hi-IN',
+        EmotionTag.reassurance,
+      );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Greeting error: $e');
     }
@@ -180,6 +193,7 @@ class VoiceController extends ChangeNotifier {
           AppLogger.info(LogCategory.lifecycle, '[VOICE] Tap during processing — force reset');
           _turnEpoch++;
           _processingInProgress = false;
+          _preparingVoice = false;
           _isConversationActive = false;
           await _stt.cancel();
           await _voiceEngine.stop();
@@ -208,6 +222,7 @@ class VoiceController extends ChangeNotifier {
     _turnEpoch++;
     _isConversationActive = false;
     _processingInProgress = false;
+    _preparingVoice = false;
     _busy = false;
     _stt.cancel();
     _voiceEngine.stop();
@@ -498,14 +513,16 @@ class VoiceController extends ChangeNotifier {
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
     if (_disposed || activeEpoch != _turnEpoch) return;
+    _preparingVoice = true;
+    notifyListeners();
     try {
-      // Keep UI in processing until audio is buffered & ready, so "Speaking..."
-      // appears the instant audio actually starts playing.
+      // Keep UI out of "Thinking..." once reply text is ready; switch to Speaking on playback.
       await _voiceEngine.speakWithEmotion(
         text,
         locale,
         emotion,
         onPlaybackStarted: () {
+          _preparingVoice = false;
           if (!_disposed && activeEpoch == _turnEpoch) {
             _setState(VoiceState.speaking);
           }
@@ -513,6 +530,8 @@ class VoiceController extends ChangeNotifier {
       );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
+    } finally {
+      _preparingVoice = false;
     }
     // After speaking: auto-relisten or idle
     await _afterSpeaking(activeEpoch);
@@ -525,11 +544,14 @@ class VoiceController extends ChangeNotifier {
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
     if (_disposed || activeEpoch != _turnEpoch) return;
+    _preparingVoice = true;
+    notifyListeners();
     try {
       await _voiceEngine.speak(
         text,
         locale,
         onPlaybackStarted: () {
+          _preparingVoice = false;
           if (!_disposed && activeEpoch == _turnEpoch) {
             _setState(VoiceState.speaking);
           }
@@ -537,6 +559,8 @@ class VoiceController extends ChangeNotifier {
       );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
+    } finally {
+      _preparingVoice = false;
     }
     // After speaking: auto-relisten or idle
     await _afterSpeaking(activeEpoch);
@@ -573,6 +597,7 @@ class VoiceController extends ChangeNotifier {
     await _voiceEngine.stop();
     _isConversationActive = false;
     _processingInProgress = false;
+    _preparingVoice = false;
     _setState(VoiceState.idle);
     _resumeWakeWord();
   }
@@ -584,6 +609,7 @@ class VoiceController extends ChangeNotifier {
     _turnEpoch++;
     _busy = false;
     _processingInProgress = false;
+    _preparingVoice = false;
     _isConversationActive = false;
     _stt.cancel();
     _voiceEngine.stop();
@@ -697,6 +723,7 @@ class VoiceController extends ChangeNotifier {
     _errorMessage = '';
     _busy = false;
     _processingInProgress = false;
+    _preparingVoice = false;
     _isConversationActive = false;
     _ai.clearMemory();
     if (!_disposed) {

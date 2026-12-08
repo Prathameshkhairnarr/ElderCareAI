@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+
+import '../../app_colors.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/auth_service.dart';
@@ -187,11 +189,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        child: const Column(
+                        child: Column(
                           children: [
                             Icon(
                               Icons.photo_library_rounded,
-                              color: Color(0xFF7C4DFF),
+                              color: context.colors.info,
                               size: 32,
                             ),
                             SizedBox(height: 8),
@@ -785,7 +787,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   ],
                                 ),
                                 behavior: SnackBarBehavior.floating,
-                                backgroundColor: const Color(0xFF26A69A),
+                                backgroundColor: context.colors.success,
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1043,7 +1045,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   ],
                                 ),
                                 behavior: SnackBarBehavior.floating,
-                                backgroundColor: const Color(0xFF26A69A),
+                                backgroundColor: context.colors.success,
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
@@ -1128,7 +1130,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.favorite_rounded,
               title: 'Health Profile',
               subtitle: 'Blood group, body metrics & conditions',
-              color: const Color(0xFFEC407A),
+              color: cs.primary,
               cs: cs,
               onTap: () => Navigator.push(
                 context,
@@ -1142,7 +1144,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.emergency_rounded,
               title: 'Manage Emergency Contacts',
               subtitle: 'Add or edit your emergency contacts',
-              color: const Color(0xFFFF7043),
+              color: cs.primary,
               cs: cs,
               onTap: () => Navigator.push(
                 context,
@@ -1187,64 +1189,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
             _buildSectionTitle('Safety', cs),
             const SizedBox(height: 10),
 
+            // One switch, not six.
+            //
+            // This used to be a master toggle plus five per-category
+            // switches — Scam, Medicine, Health, SOS, Call Warnings — each
+            // in its own colour. Nobody sets "speak scam warnings but stay
+            // silent for SOS", and an elder reading six near-identical rows
+            // in six different colours cannot tell which one matters.
+            //
+            // VoiceAlertService still gates per category via
+            // SettingsService (see _isCategoryEnabled); those flags default
+            // to on, so one switch now means "speak alerts" or "stay
+            // quiet". If the product ever wants the granularity back, it
+            // belongs behind an "Advanced" disclosure, not five rows that
+            // are always on screen.
             _buildToggleTile(
               icon: Icons.record_voice_over_rounded,
               title: 'Voice Alerts',
-              subtitle: 'Read important alerts aloud',
+              subtitle: 'Read scam warnings, reminders and SOS aloud',
               value: _settings.voiceFeedback,
-              color: const Color(0xFFFF7043),
+              color: cs.primary,
               cs: cs,
               onChanged: (v) => _settings.toggleVoiceFeedback(v),
             ),
-            // Per-category toggles (shown only when master is ON)
-            if (_settings.voiceFeedback) ...[
-              _buildSubToggle(
-                icon: Icons.shield_rounded,
-                title: 'Scam Alerts',
-                value: _settings.voiceAlertScam,
-                color: const Color(0xFFEF5350),
-                cs: cs,
-                onChanged: (v) => _settings.toggleVoiceAlertScam(v),
-              ),
-              _buildSubToggle(
-                icon: Icons.medication_rounded,
-                title: 'Medicine Reminders',
-                value: _settings.voiceAlertMedicine,
-                color: const Color(0xFF66BB6A),
-                cs: cs,
-                onChanged: (v) => _settings.toggleVoiceAlertMedicine(v),
-              ),
-              _buildSubToggle(
-                icon: Icons.favorite_rounded,
-                title: 'Health Alerts',
-                value: _settings.voiceAlertHealth,
-                color: const Color(0xFFEC407A),
-                cs: cs,
-                onChanged: (v) => _settings.toggleVoiceAlertHealth(v),
-              ),
-              _buildSubToggle(
-                icon: Icons.sos_rounded,
-                title: 'SOS Alerts',
-                value: _settings.voiceAlertSos,
-                color: const Color(0xFFFF5722),
-                cs: cs,
-                onChanged: (v) => _settings.toggleVoiceAlertSos(v),
-              ),
-              _buildSubToggle(
-                icon: Icons.call_rounded,
-                title: 'Call Warnings',
-                value: _settings.voiceAlertCallWarning,
-                color: const Color(0xFF5C6BC0),
-                cs: cs,
-                onChanged: (v) => _settings.toggleVoiceAlertCallWarning(v),
-              ),
-            ],
             _buildToggleTile(
               icon: Icons.vibration_rounded,
               title: 'Shake to SOS',
               subtitle: 'Shake phone vigorously to trigger SOS',
               value: _settings.shakeSosEnabled,
-              color: const Color(0xFFFFB300),
+              color: cs.primary,
               cs: cs,
               onChanged: (v) => _settings.toggleShakeSos(v),
             ),
@@ -1257,7 +1230,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.info_outline_rounded,
               title: 'App Version',
               subtitle: '1.0.0 (Beta)',
-              color: const Color(0xFF78909C),
+              color: context.colors.textSecondary,
               cs: cs,
               onTap: () {},
               showChevron: false,
@@ -1266,7 +1239,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.description_rounded,
               title: 'Terms of Service',
               subtitle: 'View legal terms',
-              color: const Color(0xFF78909C),
+              color: context.colors.textSecondary,
               cs: cs,
               onTap: _showTermsDialog,
             ),
@@ -1274,7 +1247,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.privacy_tip_rounded,
               title: 'Privacy Policy',
               subtitle: 'How we handle your data',
-              color: const Color(0xFF78909C),
+              color: context.colors.textSecondary,
               cs: cs,
               onTap: _showPrivacyDialog,
             ),
@@ -1322,13 +1295,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
         decoration: BoxDecoration(
           gradient: LinearGradient(
             colors: [
-              const Color(0xFFFFB300).withValues(alpha: 0.12),
-              const Color(0xFFFFA000).withValues(alpha: 0.06),
+              context.colors.warning.withValues(alpha: 0.12),
+              context.colors.warning.withValues(alpha: 0.06),
             ],
           ),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: const Color(0xFFFFB300).withValues(alpha: 0.3),
+            color: context.colors.warning.withValues(alpha: 0.3),
           ),
         ),
         child: Row(
@@ -1346,14 +1319,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     backgroundColor: const Color(
                       0xFFFFB300,
                     ).withValues(alpha: 0.2),
-                    valueColor: const AlwaysStoppedAnimation(Color(0xFFFFB300)),
+                    valueColor: AlwaysStoppedAnimation(context.colors.warning),
                   ),
                   Text(
                     '$completeness%',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFFFFB300),
+                      color: context.colors.warning,
                     ),
                   ),
                 ],
@@ -1393,9 +1366,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
   //  PROFILE HEADER
   // ══════════════════════════════════════════════════════
 
+  /// Compact profile header.
+  ///
+  /// The old one stacked avatar, name, phone, city and role badge in a
+  /// centred column inside a gradient card with a 1.5px primary border —
+  /// a treatment used nowhere else in the app, which is why it read as
+  /// pasted in. It was also tall for the five short facts it carries, so
+  /// the actual settings sat below the fold.
+  ///
+  /// This lays the same information out horizontally on the app's normal
+  /// card surface: avatar on the left, name with the role beside it, then
+  /// phone and city underneath. Roughly half the height, and it matches
+  /// the cards on every other screen.
   Widget _buildProfileHeader(UserProfile? user, ColorScheme cs) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    
+    final c = context.colors;
+    final city = _healthProfile.profile.city;
+    final hasCity = city != null && city.trim().isNotEmpty;
+
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 600),
@@ -1409,145 +1396,169 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(24),
-          gradient: LinearGradient(
-            colors: [
-              cs.primary.withValues(alpha: 0.12),
-              cs.surfaceContainerHighest,
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          border: Border.all(
-            color: cs.primary.withValues(alpha: 0.2),
-            width: 1.5,
-          ),
+          color: c.cardSurface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: c.border),
         ),
-        child: Column(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Avatar with image support
-            GestureDetector(
-              onTap: _pickProfileImage,
-              child: Stack(
-                children: [
-                  Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      gradient: _profileImagePath == null
-                          ? LinearGradient(
-                              colors: [cs.primary, isDark ? const Color(0xFF0288D1) : const Color(0xFF1B5E20)],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            )
-                          : null,
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: cs.primary.withValues(alpha: 0.3),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                      image: _profileImagePath != null
-                          ? DecorationImage(
-                              image: FileImage(File(_profileImagePath!)),
-                              fit: BoxFit.cover,
-                            )
-                          : null,
-                    ),
-                    child: _profileImagePath == null
-                        ? Center(
-                            child: Text(
-                              (user?.name ?? 'U')[0].toUpperCase(),
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          )
-                        : null,
-                  ),
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: cs.primary,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: cs.surface, width: 2),
-                      ),
-                      child: const Icon(
-                        Icons.camera_alt_rounded,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            // Name
-            Text(
-              user?.name ?? 'User',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 4),
-
-            // Phone
-            Text(
-              user?.phone ?? 'N/A',
-              style: TextStyle(
-                fontSize: 14,
-                color: cs.onSurface.withValues(alpha: 0.5),
-              ),
-            ),
-
-            // City (if set)
-            if (_healthProfile.profile.city != null &&
-                _healthProfile.profile.city!.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Row(
+            _buildAvatar(user, cs),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    Icons.location_on_rounded,
-                    size: 14,
-                    color: cs.onSurface.withValues(alpha: 0.4),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          user?.name ?? 'User',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: c.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.primary.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          user?.role.name.toUpperCase() ?? 'USER',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: cs.primary,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(height: 5),
                   Text(
-                    _healthProfile.profile.city!,
+                    _formatPhone(user?.phone),
                     style: TextStyle(
-                      fontSize: 13,
-                      color: cs.onSurface.withValues(alpha: 0.45),
+                      fontSize: 14,
+                      color: c.textSecondary,
                     ),
                   ),
+                  if (hasCity) ...[
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.location_on_rounded,
+                          size: 13,
+                          color: c.textSecondary,
+                        ),
+                        const SizedBox(width: 3),
+                        Flexible(
+                          child: Text(
+                            city.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: c.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
-            ],
-            const SizedBox(height: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-            // Role badge
+  /// Circular avatar with the change-photo affordance.
+  ///
+  /// The badge used to be `Positioned(bottom: 0, right: 0)` inside an
+  /// unsized Stack over a rounded square, so it clipped against the
+  /// corner. A circle with the badge inset slightly sits cleanly and
+  /// matches the avatars on the dashboard.
+  Widget _buildAvatar(UserProfile? user, ColorScheme cs) {
+    const size = 60.0;
+    final hasPhoto = _profileImagePath != null;
+
+    return GestureDetector(
+      onTap: _pickProfileImage,
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+              width: size,
+              height: size,
               decoration: BoxDecoration(
-                color: cs.primary.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(20),
+                shape: BoxShape.circle,
+                gradient: hasPhoto
+                    ? null
+                    : LinearGradient(
+                        colors: [
+                          cs.primary,
+                          cs.primary.withValues(alpha: 0.65),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                image: hasPhoto
+                    ? DecorationImage(
+                        image: FileImage(File(_profileImagePath!)),
+                        fit: BoxFit.cover,
+                      )
+                    : null,
               ),
-              child: Text(
-                user?.role.name.toUpperCase() ?? 'USER',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+              child: hasPhoto
+                  ? null
+                  : Center(
+                      child: Text(
+                        (user?.name ?? 'U')[0].toUpperCase(),
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+            ),
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
                   color: cs.primary,
-                  letterSpacing: 1,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: context.colors.cardSurface,
+                    width: 2,
+                  ),
+                ),
+                child: Icon(
+                  Icons.camera_alt_rounded,
+                  size: 12,
+                  color: cs.onPrimary,
                 ),
               ),
             ),
@@ -1555,6 +1566,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       ),
     );
+  }
+
+  /// Group a phone number for reading, without inventing a country code.
+  ///
+  /// The header showed the raw stored value ("1234567890"). Grouping makes
+  /// it scannable; a number that is not a plain 10-digit or +91 one is
+  /// returned untouched rather than mangled.
+  String _formatPhone(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return 'No phone on file';
+    final value = raw.trim();
+    final digits = value.replaceAll(RegExp(r'[^\d]'), '');
+
+    if (value.startsWith('+91') && digits.length == 12) {
+      final n = digits.substring(2);
+      return '+91 ${n.substring(0, 5)} ${n.substring(5)}';
+    }
+    if (!value.startsWith('+') && digits.length == 10) {
+      return '${digits.substring(0, 5)} ${digits.substring(5)}';
+    }
+    return value;
   }
 
   // ══════════════════════════════════════════════════════
@@ -1943,44 +1974,5 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _buildSubToggle({
-    required IconData icon,
-    required String title,
-    required bool value,
-    required Color color,
-    required ColorScheme cs,
-    required ValueChanged<bool> onChanged,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 24, bottom: 4),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerHighest.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: color, size: 18),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Switch.adaptive(
-              value: value,
-              onChanged: onChanged,
-              activeTrackColor: color,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 

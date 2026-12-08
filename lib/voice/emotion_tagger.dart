@@ -30,6 +30,7 @@ class EmotionTagger {
     'emergency',
     'sos',
     'ambulance',
+    'hospital',
     'bachao',
     'turant',
     'jaldi',
@@ -39,6 +40,13 @@ class EmotionTagger {
     '112',
     '108',
     'police',
+    // Devanagari
+    'तुरंत',
+    'अस्पताल',
+    'एम्बुलेंस',
+    'इमरजेंसी',
+    'बचाओ',
+    'आपातकाल',
   };
 
   static const Set<String> _warningKeywords = {
@@ -59,6 +67,14 @@ class EmotionTagger {
     'alert',
     'warning',
     'threat',
+    // Devanagari
+    'सावधान',
+    'खतरा',
+    'खतरनाक',
+    'धोखा',
+    'धोखाधड़ी',
+    'सलाह',
+    'ध्यान रखें',
   };
 
   static const Set<String> _reassuranceKeywords = {
@@ -79,6 +95,27 @@ class EmotionTagger {
     'zero',
     'no threats',
     'low risk',
+    'don\'t worry',
+    'worry',
+    'sorry',
+    'rest',
+    'feel better',
+    'take care',
+    // Devanagari warm care / empathy / greeting
+    'नमस्ते',
+    'चिंता मत',
+    'घबराइए मत',
+    'घबराएं नहीं',
+    'आराम',
+    'ठीक हो',
+    'ध्यान रखिए',
+    'मदद',
+    'अरे',
+    'ओह',
+    'बिलकुल',
+    'बिल्कुल',
+    'सुरक्षित',
+    'गुनगुना',
   };
 
   /// Tag the emotional tone of a response.

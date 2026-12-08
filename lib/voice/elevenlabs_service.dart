@@ -58,6 +58,50 @@ class ElevenLabsService {
   /// Whether ElevenLabs is configured with a real API key.
   bool get isConfigured => ApiConfig.isElevenLabsEnabled;
 
+  /// Pre-warm TLS connection to ElevenLabs endpoint.
+  Future<void> warmUp() async {
+    if (!isConfigured) return;
+    try {
+      await _httpClient
+          .head(Uri.parse(ApiConfig.elevenLabsBaseUrl))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  /// Map [EmotionTag] to expressive ElevenLabs voice settings.
+  static Map<String, dynamic> voiceSettingsForEmotion(EmotionTag emotion) {
+    switch (emotion) {
+      case EmotionTag.reassurance:
+        return {
+          'stability': 0.40,
+          'similarity_boost': 0.84,
+          'style': 0.58,
+          'use_speaker_boost': true,
+        };
+      case EmotionTag.warning:
+        return {
+          'stability': 0.56,
+          'similarity_boost': 0.85,
+          'style': 0.40,
+          'use_speaker_boost': true,
+        };
+      case EmotionTag.urgent:
+        return {
+          'stability': 0.52,
+          'similarity_boost': 0.85,
+          'style': 0.55,
+          'use_speaker_boost': true,
+        };
+      case EmotionTag.neutral:
+        return {
+          'stability': 0.46,
+          'similarity_boost': 0.84,
+          'style': 0.45,
+          'use_speaker_boost': true,
+        };
+    }
+  }
+
   /// Synthesize text via elevenlabsofficial.com proxy and return the direct MP3 URL
   /// for immediate streaming without waiting for full file download + disk write.
   /// Returns null if not using the proxy (caller should use [synthesize]).
@@ -89,9 +133,6 @@ class ElevenLabsService {
     final voiceId = isMale
         ? ApiConfig.elevenLabsMaleVoiceId
         : ApiConfig.elevenLabsFemaleVoiceId;
-    // Smooth, clear, unstrained professional doctor tone from start to finish
-    const stability = 0.72;
-    const style = 0.18;
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -102,12 +143,7 @@ class ElevenLabsService {
       'text': text,
       'model_id': ApiConfig.elevenLabsModel,
       'voice_id': voiceId,
-      'voice_settings': {
-        'stability': stability,
-        'similarity_boost': 0.84,
-        'style': style,
-        'use_speaker_boost': true,
-      },
+      'voice_settings': voiceSettingsForEmotion(emotion),
     });
 
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -220,10 +256,6 @@ class ElevenLabsService {
         : ApiConfig.elevenLabsFemaleVoiceId;
     final useProxy = ApiConfig.isElevenLabsProxy;
 
-    // Smooth, clear, unstrained professional doctor tone from start to finish
-    const stability = 0.72;
-    const style = 0.18;
-
     try {
       final headers = <String, String>{
         'Content-Type': 'application/json',
@@ -240,16 +272,10 @@ class ElevenLabsService {
         'text': text,
         'model_id': ApiConfig.elevenLabsModel,
         if (useProxy) 'voice_id': voiceId,
-        'voice_settings': {
-          // Expressive, warm, genuinely concerned doctor tone
-          'stability': stability,
-          'similarity_boost': 0.84,
-          'style': style,
-          'use_speaker_boost': true,
-        },
+        'voice_settings': voiceSettingsForEmotion(emotion),
       };
 
-      final response = await http
+      final response = await _httpClient
           .post(
             Uri.parse(ApiConfig.elevenLabsEndpoint(isMale)),
             headers: headers,
