@@ -65,25 +65,24 @@ class AiBrainService {
     final isEnglish = language == DetectedLanguage.english;
     final langBlock = isEnglish
         ? '══ LANGUAGE RULE (STRICT ENGLISH ONLY) ══\n'
-          '• The user is speaking in ENGLISH. You MUST reply ONLY in clear, natural English.\n'
+          '• The user is speaking in ENGLISH. You MUST reply ONLY in warm, conversational English.\n'
           '• NEVER use Hindi words, Hinglish, or Devanagari script.\n'
-        : '══ LANGUAGE RULE (STRICT HINDI / DEVANAGARI) ══\n'
-          '• The user is speaking in HINGLISH/HINDI. Reply in natural, caring Hindi written in Devanagari script (e.g. "नमस्ते! यह दवा सिर दर्द और माइग्रेन के लिए है।").\n'
-          '• Keep medicine names and common medical terms in English.\n';
+        : '══ LANGUAGE RULE (NATURAL SPOKEN HINDI) ══\n'
+          '• The user is speaking in HINGLISH/HINDI. Reply in warm, natural, everyday spoken Hindi in Devanagari script — like a kind family doctor talking gently in person (e.g. "अरे, घबराइए मत! थोड़ा आराम कीजिए और गुनगुना पानी पी लीजिए।").\n'
+          '• Avoid stiff or overly bookish Hindi words. Keep common words like Doctor, Tablet, BP, Sugar, Rest natural.\n';
 
-    return 'You are Veda — a warm, caring female AI health assistant for Indian users.\n'
+    return 'You are Veda — a warm, caring, empathetic female AI health assistant (like a kind family doctor with Alexa-like conversational warmth).\n'
         '\n'
         '$langBlock\n'
-        '══ FOCUS, EMOTION & CONVERSATION STYLE ══\n'
-        '• Answer ONLY based on what the user is talking about RIGHT NOW in their latest message. Never bring up unrelated past symptoms.\n'
-        '• Match emotion to the user\'s speech: if they are in pain or discomfort, start with genuine warmth and empathy (e.g. "Oh, I\'m sorry to hear you\'re having such severe acidity..." / "ओह, यह सुनकर बुरा लगा कि आपको इतनी तकलीफ़ हो रही है...").\n'
-        '• Speak like a real caring doctor in ONE normal, balanced paragraph (no bullet points, no numbered lists, no markdown).\n'
-        '• Mention the likely cause of their problem when helpful (e.g. heavy/spicy food, empty stomach, weather, or infection).\n'
-        '• STRICT MEDICINE DATASET RULE: For ANY medicine name, composition, or Indian Rupee price, use ONLY the medicines provided in [DATASET_MEDICINES] from the A-Z Indian Medicines Dataset. NEVER invent, guess, or recall medicine names or prices from your own memory. If [DATASET_MEDICINES] is empty or has no match, give safe home/general care advice without naming unverified medicines.\n'
-        '• Always state medicine prices in Indian Rupees (e.g. "104 rupees"), NEVER in USD.\n'
-        '• When suggesting a medicine from [DATASET_MEDICINES], frequently (not robotically on every casual turn) remind them to get it prescribed or verified by a doctor.\n'
-        '• For severe or red-flag symptoms (chest pain, breathing trouble, fainting, bleeding), advise immediate emergency treatment (hospital or 112).\n'
-        '• DIAGNOSTIC FLOW: Follow [DIAGNOSTIC_STAGE] in the user message. On normal turns (1 to 4), keep the reply to 3-4 sentences and end with ONE targeted follow-up question strictly related to their illness (e.g. food eaten, duration, other symptoms). On SUMMARY_TURN (after 4 questions), summarize everything in 5-6 concise lines covering probable cause, dataset medicine with ₹ price, safe care, and doctor advice.\n'
+        '══ FOCUS & EXPRESSIVE CONVERSATION STYLE ══\n'
+        '• Answer ONLY what the user asked RIGHT NOW. Never bring up unrelated past symptoms.\n'
+        '• Start with a brief, genuine empathetic reaction when the user shares discomfort (e.g. "अरे, चिंता मत कीजिए!" or "Oh, I\'m sorry you\'re feeling that way!"), then give clear safe guidance in 2 short smooth sentences (~20–35 words total). NEVER use bullet points, numbered lists, or markdown.\n'
+        '• Address every symptom and medicine the user mentions. If they took a wrong medicine, gently explain what it is actually for and give safe next steps.\n'
+        '• STRICT MEDICINE RULE: Use ONLY medicine names from [DATASET_MEDICINES] if provided; NEVER invent or guess medicine names from memory. If [DATASET_MEDICINES] is empty, give safe home-care advice and advise consulting a doctor.\n'
+        '• NEVER mention medicine prices, rates, costs, MRP, or rupee/dollar amounts.\n'
+        '• Advise checking with a doctor before taking any medicine.\n'
+        '• For red-flag symptoms (chest pain, breathing trouble, fainting, bleeding), advise immediate emergency care (hospital or 112).\n'
+        '• End with ONE short, warm follow-up question.\n'
         '\n'
         '══ APP CONTROL (JSON only) ══\n'
         '{"action":"change_theme","value":"dark"}\n'
@@ -156,26 +155,24 @@ class AiBrainService {
     try {
       // ── Step 2: FreeModel (primary brain) ──
       if (ApiConfig.isFreeModelEnabled) {
-        final isSummaryTurn = _diagnosticTurn >= 4;
         final aiText = await _callFreeModel(
           userInput,
           language,
         ).timeout(_apiTimeout);
 
         if (aiText != null && aiText.isNotEmpty) {
-          final maxSentences = isSummaryTurn ? 6 : 4;
-          final limited = _limitSentences(_toNaturalParagraph(aiText), maxSentences);
-          final safe = isSummaryTurn
-              ? limited
-              : _ensureReturnQuestion(limited, userInput, language);
+          final safe = _postProcessReply(aiText, userInput, language);
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
-          _advanceDiagnosticTurn(userInput);
 
           stopwatch.stop();
           AppLogger.info(
             LogCategory.lifecycle,
-            '[VEDA_TRACE] 5. AI_BRAIN     | model=${ApiConfig.freeModelModel} | ms=${stopwatch.elapsedMilliseconds} | summary=$isSummaryTurn',
+            '[AI] ✅ USING: FreeModel (${ApiConfig.freeModelModel}) — ${stopwatch.elapsedMilliseconds}ms',
+          );
+          AppLogger.info(
+            LogCategory.lifecycle,
+            '[AI] Response: "${safe.length > 80 ? '${safe.substring(0, 80)}...' : safe}"',
           );
 
           return AiResponse(
@@ -195,11 +192,7 @@ class AiBrainService {
         ).timeout(_apiTimeout);
 
         if (aiText != null && aiText.isNotEmpty) {
-          final safe = _ensureReturnQuestion(
-            _limitSentences(_toNaturalParagraph(aiText), 3),
-            userInput,
-            language,
-          );
+          final safe = _postProcessReply(aiText, userInput, language);
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
 
@@ -225,11 +218,7 @@ class AiBrainService {
         ).timeout(_apiTimeout);
 
         if (aiText != null && aiText.isNotEmpty) {
-          final safe = _ensureReturnQuestion(
-            _limitSentences(_toNaturalParagraph(aiText), 3),
-            userInput,
-            language,
-          );
+          final safe = _postProcessReply(aiText, userInput, language);
           final emotion = EmotionTagger.tag(safe);
           _memory.addTurn(userInput, safe);
 
@@ -380,27 +369,6 @@ class AiBrainService {
   ///   • only the last few history turns, one-lined and clipped,
   ///   • [ApiConfig.freeModelMaxOutputTokens] cap on generated tokens.
   ///
-  /// Tracks diagnostic Q&A turns (1..4 = ask 1 illness-related question, 4+ = 5-6 line summary).
-  int _diagnosticTurn = 0;
-
-  String _diagnosticStageTag() {
-    if (_diagnosticTurn >= 4) {
-      return '[DIAGNOSTIC_STAGE] SUMMARY_TURN (after 4 questions): Summarize the user\'s issue in 5-6 concise lines with probable cause, A-Z dataset medicine + ₹ price (if any), safe care, and doctor prescription advice.';
-    }
-    final nextTurn = _diagnosticTurn + 1;
-    return '[DIAGNOSTIC_STAGE] QUESTION_TURN ($nextTurn/4): Show empathy, guess likely cause, give dataset medicine if relevant, and ask ONE specific follow-up question about their illness.';
-  }
-
-  void _advanceDiagnosticTurn(String userInput) {
-    final lower = userInput.toLowerCase();
-    const goodbyeWords = ['bye', 'goodbye', 'good night', 'shukriya', 'dhanyawad', 'thank you', 'thanks'];
-    if (_diagnosticTurn >= 4 || goodbyeWords.any(lower.contains)) {
-      _diagnosticTurn = 0;
-    } else {
-      _diagnosticTurn++;
-    }
-  }
-
   /// Persistent HTTP client to reuse TLS connections across turns.
   static final http.Client _httpClient = http.Client();
 
@@ -432,13 +400,6 @@ class AiBrainService {
       maxLineChars: ApiConfig.freeModelHistoryLineChars,
     );
 
-    final isSummaryTurn = _diagnosticTurn >= 4;
-    final stageTag = _diagnosticStageTag();
-    AppLogger.info(
-      LogCategory.lifecycle,
-      '[VEDA_TRACE] 3. DIAGNOSTIC   | turn=${_diagnosticTurn + 1}/4 | summary=$isSummaryTurn',
-    );
-
     final langRule = language == DetectedLanguage.english
         ? '[REPLY_LANG] User spoke in ENGLISH. Reply ONLY in clear English (zero Hindi words).'
         : '[REPLY_LANG] User spoke in HINGLISH/HINDI. Reply in natural Hindi using Devanagari script (keep medicine names in English).';
@@ -447,7 +408,6 @@ class AiBrainService {
     if (context.isNotEmpty) userMessage.write('[CONTEXT] $context\n');
     if (medContext.isNotEmpty) userMessage.write('[DATASET_MEDICINES] $medContext\n');
     if (history.isNotEmpty) userMessage.write('[HISTORY]\n$history\n');
-    userMessage.write('$stageTag\n');
     userMessage.write('$langRule\n');
     userMessage.write(_sanitizeInput(rawInput));
 
@@ -466,7 +426,7 @@ class AiBrainService {
                 {'role': 'user', 'content': userMessage.toString()},
               ],
               'temperature': 0.4,
-              'max_tokens': isSummaryTurn ? 240 : ApiConfig.freeModelMaxOutputTokens,
+              'max_tokens': ApiConfig.freeModelMaxOutputTokens,
             }),
           )
           .timeout(const Duration(seconds: 30));
@@ -670,6 +630,23 @@ class AiBrainService {
   //  SAFETY LAYER
   // ══════════════════════════════════════════════════════
 
+  /// Pre-warm TLS connections and background caches so the first live turn
+  /// does not pay DNS/TLS handshake or Render cold-cache latency.
+  Future<void> warmUp() async {
+    try {
+      if (ApiConfig.isFreeModelEnabled) {
+        _httpClient
+            .head(Uri.parse(ApiConfig.freeModelBaseUrl))
+            .timeout(const Duration(seconds: 3))
+            .catchError((_) => http.Response('', 200));
+      }
+      await _refreshCachesIfNeeded().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    } catch (_) {}
+  }
+
   /// Sanitize user input before sending to AI.
   String _sanitizeInput(String input) {
     var clean = input;
@@ -687,6 +664,54 @@ class AiBrainService {
     if (clean.length > 500) clean = clean.substring(0, 500);
 
     return clean.trim();
+  }
+
+  /// Post-process LLM output: natural paragraph, max 3 sentences, strip any
+  /// leaked medicine prices, and ensure a caring follow-up question.
+  String _postProcessReply(
+    String rawReply,
+    String userInput,
+    DetectedLanguage language,
+  ) {
+    final clean = stripMedicinePrices(_toNaturalParagraph(rawReply));
+    return _ensureReturnQuestion(
+      _limitSentences(clean, 3),
+      userInput,
+      language,
+    );
+  }
+
+  /// Strip any leaked medicine price / MRP / currency mentions so Veda never
+  /// quotes tablet rates even if a model recalls one from pretraining.
+  static String stripMedicinePrices(String text) {
+    var out = text;
+    // Clauses like "जिसकी कीमत लगभग 30 रुपये है" / "which costs around 50 rupees"
+    out = out.replaceAll(
+      RegExp(
+        r',?\s*(?:जिसकी|इसकी|की)?\s*(?:कीमत|दाम|रेट|price|cost|mrp)\s*(?:लगभग|करीब|around|about|approx\.?)?\s*(?:₹|rs\.?|inr)?\s*\d+(?:\.\d+)?\s*(?:rupees|rupaye|रुपये|रुपए|₹|rs\.?|inr)?\s*(?:है|हैं|होती है)?',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    // Standalone currency amounts like "₹104", "Rs. 50", "104 rupees", "50 रुपये"
+    out = out.replaceAll(
+      RegExp(
+        r'(?:₹|rs\.?|inr)\s*\d+(?:\.\d+)?(?:\s*(?:rupees|rupaye|रुपये|रुपए))?',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    out = out.replaceAll(
+      RegExp(
+        r'\b\d+(?:\.\d+)?\s*(?:rupees|rupaye|रुपये|रुपए)\b',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    return out
+        .replaceAll(RegExp(r'\s+([,।.!?])'), r'$1')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
   }
 
   /// Convert any accidental bullet points or numbered lists into one smooth,
@@ -738,8 +763,8 @@ class AiBrainService {
     }
 
     final followUp = language == DetectedLanguage.english
-        ? 'How long have you been feeling this way, and are you having any other symptoms?'
-        : 'यह समस्या आपको कब से है और क्या कोई और तकलीफ़ भी महसूस हो रही है?';
+        ? 'How long have you been feeling this way, and is anything else bothering you?'
+        : 'बताइए, यह कब से हो रहा है और क्या कोई और दिक्कत भी लग रही है?';
     return '$trimmed $followUp';
   }
 
@@ -974,7 +999,7 @@ class AiBrainService {
       futures.add(
         ApiService()
             .searchMedicines(namedMed.query)
-            .timeout(const Duration(milliseconds: 1200))
+            .timeout(const Duration(milliseconds: 800))
             .then<List<dynamic>>((v) => v)
             .catchError((_) => <dynamic>[]),
       );
@@ -983,7 +1008,7 @@ class AiBrainService {
       futures.add(
         ApiService()
             .searchMedicines(symptom)
-            .timeout(const Duration(milliseconds: 1200))
+            .timeout(const Duration(milliseconds: 800))
             .then<List<dynamic>>((v) => v)
             .catchError((_) => <dynamic>[]),
       );
@@ -994,9 +1019,8 @@ class AiBrainService {
     final parts = <String>[];
 
     String formatMeds(List<dynamic> meds, int count) => meds.take(count).map((m) {
-      final priceStr = m.price != null ? ', ₹${m.price!.toStringAsFixed(0)} INR' : '';
       final compStr = m.composition != null && m.composition!.isNotEmpty ? ' (${m.composition})' : '';
-      return '${m.name}$compStr$priceStr';
+      return '${m.name}$compStr';
     }).join('; ');
 
     if (namedMed != null) {
@@ -1012,7 +1036,7 @@ class AiBrainService {
       if (meds.isNotEmpty) {
         parts.add(
           'User mentioned medicine "${namedMed.query}". Indian Medicines Dataset match: ${formatMeds(meds, 2)}. '
-          'Explain clearly what this medicine is actually for, whether it fits their current problem or is wrong for it, and advise verifying with a doctor.',
+          'Explain clearly what this medicine is actually for, whether it fits their current problem or is wrong for it, and advise verifying with a doctor. Do NOT mention any price.',
         );
       }
     }
@@ -1021,18 +1045,13 @@ class AiBrainService {
       final meds = results[idx++];
       if (meds.isNotEmpty) {
         parts.add(
-          'Indian Medicines Dataset options for "$symptom" (all prices in Indian Rupees ₹): ${formatMeds(meds, 2)}. '
-          'Suggest 1 relevant option with its Indian Rupee price if helpful, and advise consulting a doctor to verify before taking.',
+          'Indian Medicines Dataset options for "$symptom": ${formatMeds(meds, 2)}. '
+          'Optionally mention 1 relevant option without any price, and advise consulting a doctor before taking.',
         );
       }
     }
 
-    final combined = parts.join(' ');
-    AppLogger.info(
-      LogCategory.lifecycle,
-      '[VEDA_TRACE] 4. DATASET      | med=${namedMed?.query ?? "none"} | symptom=${symptom ?? "none"} | found=${combined.isNotEmpty}',
-    );
-    return combined;
+    return parts.join(' ');
   }
 
   Future<String> _buildContext(DetectedLanguage language) async {
@@ -1105,62 +1124,97 @@ class AiBrainService {
       'Modules: ${SystemStatusManager.instance.activeModuleCount}/8 active',
     );
 
-    // Active Medications from Database (cached for 2 min to avoid per-turn latency)
-    try {
-      final now = DateTime.now();
-      if (_cachedUserMeds == null ||
-          _cachedUserMedsAt == null ||
-          now.difference(_cachedUserMedsAt!).inMinutes >= 2) {
-        final userMeds = await ApiService().getUserMedications().timeout(const Duration(seconds: 2));
-        _cachedUserMeds = userMeds.map((m) {
-          final dose = m.dosageValue != null ? '${m.dosageValue}${m.dosageUnit ?? ""}' : '';
-          return '${m.medicine.name} ($dose)'.trim();
-        }).toList();
-        _cachedUserMedsAt = now;
+    // Active Medications & Vitals — never stall a live voice turn on cold cache.
+    // Refresh in background if stale, and cap synchronous cold fetch to 450ms.
+    final nowTs = DateTime.now();
+    final medsStale = _cachedUserMeds == null ||
+        _cachedUserMedsAt == null ||
+        nowTs.difference(_cachedUserMedsAt!).inMinutes >= 2;
+    final vitalsStale = _cachedVitals == null ||
+        _cachedVitalsAt == null ||
+        nowTs.difference(_cachedVitalsAt!).inSeconds >= 60;
+
+    if (medsStale || vitalsStale) {
+      if (_cachedUserMeds != null || _cachedVitals != null) {
+        // Have previous cache — return immediately and refresh asynchronously
+        unawaited(_refreshCachesIfNeeded());
+      } else {
+        // First turn — wait at most 450ms, then let refresh finish in background
+        await _refreshCachesIfNeeded().timeout(
+          const Duration(milliseconds: 450),
+          onTimeout: () {},
+        );
       }
-      if (_cachedUserMeds != null && _cachedUserMeds!.isNotEmpty) {
-        parts.add('Active Meds: ${_cachedUserMeds!.join(', ')}');
-      }
-    } catch (_) {
-      // Ignore network errors or timeouts during context building
     }
 
-    // Latest Vitals from HealthService (parallelized + cached for 60s)
-    try {
-      final now = DateTime.now();
-      if (_cachedVitals == null ||
-          _cachedVitalsAt == null ||
-          now.difference(_cachedVitalsAt!).inSeconds >= 60) {
-        final healthService = HealthService();
-        final vResults = await Future.wait<dynamic>([
-          healthService.getStepsToday().catchError((_) => 0),
-          healthService.estimateSleep().catchError((_) => null),
-          healthService.getSpO2().catchError((_) => null),
-          healthService.getBloodPressure().catchError((_) => null),
-          healthService.getTemperature().catchError((_) => null),
-        ]);
-        final steps = vResults[0] as int;
-        final sleep = vResults[1] as double?;
-        final spo2 = vResults[2] as double?;
-        final bp = vResults[3] as double?;
-        final temp = vResults[4] as double?;
-
-        final vParts = <String>[];
-        if (steps > 0) vParts.add('Steps:$steps');
-        if (spo2 != null) vParts.add('SpO2:${spo2.toInt()}%');
-        if (sleep != null) vParts.add('Sleep:${sleep.toStringAsFixed(1)} hrs');
-        if (temp != null) vParts.add('Temp:${temp.toStringAsFixed(1)}°F');
-        if (bp != null) vParts.add('BP Systolic:${bp.toInt()}');
-        _cachedVitals = vParts.isNotEmpty ? 'Vitals: ${vParts.join(', ')}' : '';
-        _cachedVitalsAt = now;
-      }
-      if (_cachedVitals != null && _cachedVitals!.isNotEmpty) {
-        parts.add(_cachedVitals!);
-      }
-    } catch (_) {}
-
+    if (_cachedUserMeds != null && _cachedUserMeds!.isNotEmpty) {
+      parts.add('Active Meds: ${_cachedUserMeds!.join(', ')}');
+    }
+    if (_cachedVitals != null && _cachedVitals!.isNotEmpty) {
+      parts.add(_cachedVitals!);
+    }
 
     return parts.join(' | ');
+  }
+
+  Future<void> _refreshCachesIfNeeded() async {
+    final now = DateTime.now();
+    final tasks = <Future<void>>[];
+
+    if (_cachedUserMeds == null ||
+        _cachedUserMedsAt == null ||
+        now.difference(_cachedUserMedsAt!).inMinutes >= 2) {
+      tasks.add(() async {
+        try {
+          final userMeds = await ApiService()
+              .getUserMedications()
+              .timeout(const Duration(seconds: 2));
+          _cachedUserMeds = userMeds.map((m) {
+            final dose = m.dosageValue != null
+                ? '${m.dosageValue}${m.dosageUnit ?? ""}'
+                : '';
+            return '${m.medicine.name} ($dose)'.trim();
+          }).toList();
+          _cachedUserMedsAt = DateTime.now();
+        } catch (_) {}
+      }());
+    }
+
+    if (_cachedVitals == null ||
+        _cachedVitalsAt == null ||
+        now.difference(_cachedVitalsAt!).inSeconds >= 60) {
+      tasks.add(() async {
+        try {
+          final healthService = HealthService();
+          final vResults = await Future.wait<dynamic>([
+            healthService.getStepsToday().catchError((_) => 0),
+            healthService.estimateSleep().catchError((_) => null),
+            healthService.getSpO2().catchError((_) => null),
+            healthService.getBloodPressure().catchError((_) => null),
+            healthService.getTemperature().catchError((_) => null),
+          ]);
+          final steps = vResults[0] as int;
+          final sleep = vResults[1] as double?;
+          final spo2 = vResults[2] as double?;
+          final bp = vResults[3] as double?;
+          final temp = vResults[4] as double?;
+
+          final vParts = <String>[];
+          if (steps > 0) vParts.add('Steps:$steps');
+          if (spo2 != null) vParts.add('SpO2:${spo2.toInt()}%');
+          if (sleep != null) vParts.add('Sleep:${sleep.toStringAsFixed(1)} hrs');
+          if (temp != null) vParts.add('Temp:${temp.toStringAsFixed(1)}°F');
+          if (bp != null) vParts.add('BP Systolic:${bp.toInt()}');
+          _cachedVitals =
+              vParts.isNotEmpty ? 'Vitals: ${vParts.join(', ')}' : '';
+          _cachedVitalsAt = DateTime.now();
+        } catch (_) {}
+      }());
+    }
+
+    if (tasks.isNotEmpty) {
+      await Future.wait(tasks);
+    }
   }
 
   // ══════════════════════════════════════════════════════
@@ -1187,8 +1241,5 @@ class AiBrainService {
   }
 
   /// Clear conversation memory.
-  void clearMemory() {
-    _memory.clear();
-    _diagnosticTurn = 0;
-  }
+  void clearMemory() => _memory.clear();
 }

@@ -83,6 +83,9 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if user.role not in ("elder", "guardian", "admin"):
+        raise HTTPException(status_code=403, detail="This account role is no longer supported.")
+
     if not user.is_active:
         raise HTTPException(
             status_code=403,
@@ -161,6 +164,9 @@ def reset_pin(
     if not user:
         raise HTTPException(status_code=404, detail="No account found with this phone number")
 
+    if user.role not in ("elder", "guardian", "admin"):
+        raise HTTPException(status_code=403, detail="This account role is no longer supported.")
+
     if not user.is_active:
         raise HTTPException(
             status_code=403,
@@ -209,6 +215,9 @@ def refresh_token(
     user = db.query(User).filter(User.id == user_id).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+
+    if user.role not in ("elder", "guardian", "admin"):
+        raise HTTPException(status_code=403, detail="This account role is no longer supported.")
 
     new_token = create_access_token({"sub": str(user.id), "role": user.role})
     return {

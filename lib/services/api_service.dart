@@ -118,27 +118,17 @@ class ApiService {
     }
   }
 
-  /// Push the elder's local (decayed) risk score to backend
-  /// so guardians see the real-time score via /guardian/dashboard.
-  Future<bool> syncRiskScore({
-    required int score,
-    required int activeThreats,
-  }) async {
-    try {
-      final result = await _http.post(
-        Uri.parse('$_baseUrl/risk/sync'),
-        headers: _headers,
-        body: jsonEncode({
-          'score': score,
-          'active_threats': activeThreats,
-        }),
-      );
-      return result.isSuccess;
-    } catch (e) {
-      AppLogger.warn(LogCategory.risk, 'syncRiskScore error: $e');
-      return false;
-    }
-  }
+  // syncRiskScore() removed.
+  //
+  // It POSTed to /risk/sync, which the backend never defined — every call
+  // returned 404 and failed silently. Its purpose, "so guardians see the
+  // real-time score", is now served properly: the guardian dashboard reads
+  // the score through get_current_risk(), which applies decay, instead of
+  // reading RiskState.current_score off the column.
+  //
+  // See routers/guardian.py and RiskScoreProvider.onThreatEvent for why
+  // pushing the client's score would be wrong anyway: client and server
+  // scores are computed on different scales and cannot be reconciled.
 
   // ── SMS Analysis ─────────────────────────────────────
   Future<SmsModel?> analyzeSms(String message) async {
@@ -468,11 +458,11 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>?> saveHealthProfile(
-    Map<String, dynamic> data,
+    Map<String, dynamic> data, {int? elderId}
   ) async {
     try {
       final result = await _http.post(
-        Uri.parse('$_baseUrl/health/profile'),
+        Uri.parse(elderId == null ? '$_baseUrl/health/profile' : '$_baseUrl/guardian/elder/$elderId/profile'),
         headers: _headers,
         body: jsonEncode(data),
       );
@@ -610,6 +600,70 @@ class ApiService {
     }
   }
 
+  /// Link the signed-in guardian to an existing elder, by the phone number
+  /// the elder registered with.
+  ///
+  /// Returns the backend's own message on failure rather than a bare false:
+  /// /guardian/link distinguishes "no such user — they must install the app
+  /// first" (404) from "you are already linked" (400), and a guardian who
+  /// typed a number needs to know which one it was.
+  ///
+  /// There was no client method for this endpoint at all. The Add/Link Elder
+  /// dialog validated the number, showed "Linking elder account…" and then
+  /// only reloaded the dashboard — the number was discarded and no request
+  /// was ever sent, so linking silently never happened.
+  Future<({bool ok, String message})> linkElder(String elderPhone) async {
+    try {
+      final result = await _http.post(
+        Uri.parse('$_baseUrl/guardian/link'),
+        headers: _headers,
+        body: jsonEncode({'elder_phone': elderPhone}),
+      );
+
+      if (result.statusCode == 201 || result.isSuccess) {
+        return (ok: true, message: 'Linked successfully.');
+      }
+
+      // Surface the server's explanation where it sent one.
+      String detail;
+      switch (result.statusCode) {
+        case 404:
+          detail = 'No account found for that number. '
+              'They need to install ElderSaathi and register first.';
+          break;
+        case 400:
+          detail = 'You are already linked to this person.';
+          break;
+        case 401:
+          detail = 'Your session expired. Please sign in again.';
+          break;
+        default:
+          detail = 'Could not link right now (error ${result.statusCode}). '
+              'Please try again.';
+      }
+      try {
+        final body = jsonDecode(result.body);
+        if (body is Map && body['detail'] is String) {
+          detail = body['detail'] as String;
+        }
+      } catch (_) {
+        // Keep the mapped message.
+      }
+
+      AppLogger.warn(
+        LogCategory.network,
+        'linkElder failed: ${result.statusCode}',
+      );
+      return (ok: false, message: detail);
+    } catch (e) {
+      AppLogger.error(LogCategory.network, 'linkElder error: $e');
+      return (
+        ok: false,
+        message: 'Could not reach the server. Check your connection.'
+      );
+    }
+  }
+
   Future<bool> deleteGuardian(int id) async {
     try {
       final result = await _http.delete(
@@ -623,6 +677,33 @@ class ApiService {
     }
   }
 
+  Future<Map<String, dynamic>> getElderCare(int elderId) async {
+    final result = await _http.get(Uri.parse('$_baseUrl/guardian/elder/$elderId/care'), headers: _headers);
+    if (!result.isSuccess) throw Exception('Shared care details are unavailable. Please try again later.');
+    return jsonDecode(result.body) as Map<String, dynamic>;
+  }
+
+  Future<List<AlertModel>> getGuardianAlerts() async {
+    final result = await _http.get(Uri.parse('$_baseUrl/guardian/alerts'), headers: _headers);
+    if (!result.isSuccess) throw Exception('Could not load shared alerts.');
+    return (jsonDecode(result.body) as List).map((a) => AlertModel.fromJson(a)).toList();
+  }
+
+  Future<bool> readElderAlert(int elderId, int alertId) async {
+    final result = await _http.patch(Uri.parse('$_baseUrl/guardian/elder/$elderId/alerts/$alertId/read'), headers: _headers, body: '{}');
+    return result.isSuccess;
+  }
+
+  Future<bool> unlinkElder(int elderId) async {
+    final result = await _http.delete(Uri.parse('$_baseUrl/guardian/elder/$elderId/link'), headers: _headers);
+    return result.isSuccess;
+  }
+
+  Future<bool> deleteTask(int taskId) async {
+    final result = await _http.delete(Uri.parse('$_baseUrl/tasks/$taskId'), headers: _headers);
+    return result.isSuccess;
+  }
+
   Future<List<ElderStatsModel>> getGuardianDashboard() async {
     try {
       final result = await _http.get(
@@ -634,10 +715,10 @@ class ApiService {
         final List<dynamic> elders = data['elders'];
         return elders.map((e) => ElderStatsModel.fromJson(e)).toList();
       }
-      return [];
+      throw Exception('Could not load your elders.');
     } catch (e) {
       AppLogger.error(LogCategory.network, 'getGuardianDashboard error: $e');
-      return [];
+      rethrow;
     }
   }
 
@@ -749,6 +830,7 @@ class ApiService {
   }
 
   Future<UserMedication?> addUserMedication({
+    int? elderId,
     required int medicineId,
     double? dosageValue,
     String? dosageUnit,
@@ -767,7 +849,7 @@ class ApiService {
       };
       
       final result = await _http.post(
-        Uri.parse('$_baseUrl/user/medications'),
+        Uri.parse(elderId == null ? '$_baseUrl/user/medications' : '$_baseUrl/guardian/elder/$elderId/medications'),
         headers: _headers,
         body: jsonEncode(body),
       );
@@ -782,10 +864,10 @@ class ApiService {
     }
   }
 
-  Future<bool> deleteUserMedication(int medId) async {
+  Future<bool> deleteUserMedication(int medId, {int? elderId}) async {
     try {
       final result = await _http.delete(
-        Uri.parse('$_baseUrl/user/medications/$medId'),
+        Uri.parse(elderId == null ? '$_baseUrl/user/medications/$medId' : '$_baseUrl/guardian/elder/$elderId/medications/$medId'),
         headers: _headers,
       );
       return result.statusCode == 204 || result.isSuccess;

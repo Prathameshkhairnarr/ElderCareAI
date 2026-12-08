@@ -85,9 +85,17 @@ class SmsModel {
       sender: json['sender'] as String? ?? 'Unknown',
       body: json['body'] as String? ?? '',
       riskScore: (json['riskScore'] as num?)?.toDouble() ?? 0,
-      category: json['category'] as String? ?? 'unknown',
+      // The engine writes both a machine name ("serviceInfo") and a display
+      // label ("Service"); prefer the label where it exists.
+      category: json['categoryLabel'] as String? ??
+          json['category'] as String? ??
+          'unknown',
       isFraud: json['isFraud'] as bool? ?? false,
-      explanation: json['explanation'] as String? ?? '',
+      // elderReason is the plain-Hinglish explanation; fall back to the
+      // technical one for entries written before the engine landed.
+      explanation: (json['elderReason'] as String?)?.isNotEmpty == true
+          ? json['elderReason'] as String
+          : json['explanation'] as String? ?? '',
       isResolved: json['isResolved'] as bool? ?? false,
     );
   }

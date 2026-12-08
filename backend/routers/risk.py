@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database.engine import get_db
-from database.models import User, ProcessedMessage, RiskState, SmsAnalysis
+from database.models import User, ProcessedMessage, RiskState, SmsAnalysis, RiskEntry
 from schemas.schemas import RiskResponse, SmsRiskEvent
 from services.auth_service import get_current_user
 from services.risk_service import get_current_risk, resolve_risk
@@ -75,55 +75,111 @@ def handle_sms_event(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Real-time SMS risk event handler with idempotency and robust formulas."""
+    """
+    Real-time SMS risk event handler.
+
+    Idempotency is PER USER. It used to be global: the lookup had no
+    user_id filter and ProcessedMessage.msg_hash carried a global UNIQUE
+    constraint, so the first user in the entire system to receive a given
+    scam text consumed its hash and every other user got
+    {"status": "ignored", "reason": "duplicate"} — no stored analysis, no
+    alert, no risk update. Scam campaigns are mass-blasted with identical
+    text, which is precisely the case that produced zero protection for
+    everyone but the first recipient.
+    """
     try:
-        # 1. Idempotency Check
-        existing = db.query(ProcessedMessage).filter_by(msg_hash=event.message_hash).first()
+        # 1. Per-user idempotency
+        existing = (
+            db.query(ProcessedMessage)
+            .filter(
+                ProcessedMessage.user_id == current_user.id,
+                ProcessedMessage.msg_hash == event.message_hash,
+            )
+            .first()
+        )
         if existing:
-            logger.info(f"SMS event duplicate suppressed for user {current_user.id}")
+            logger.info(
+                "SMS event duplicate suppressed for user %s", current_user.id
+            )
             return {"status": "ignored", "reason": "duplicate"}
 
-        # 2. Store Message Metadata
-        new_msg = ProcessedMessage(msg_hash=event.message_hash, label=event.label)
-        db.add(new_msg)
+        # 2. Store message metadata
+        db.add(
+            ProcessedMessage(
+                user_id=current_user.id,
+                msg_hash=event.message_hash,
+                label=event.label,
+            )
+        )
 
-        # 2.5 ALSO create SmsAnalysis record so Guardian Dashboard Fraud Monitor can see it
-        is_scam = event.label != "SAFE"
-        label_to_category = {
-            "SCAM": "financial_scam",
-            "PHISHING_LINK": "phishing_link",
-            "SAFE": "safe",
-        }
-        label_to_confidence = {
-            "SCAM": 80,
-            "PHISHING_LINK": 90,
-            "SAFE": 5,
-        }
-        label_to_explanation = {
-            "SCAM": f"Scam SMS detected from {event.sender}. This message contains fraudulent content.",
-            "PHISHING_LINK": f"Dangerous phishing link detected from {event.sender}. Do not click any links in this message.",
-            "SAFE": "Message appears safe.",
-        }
+        # 3. Trust the on-device engine's own category and confidence.
+        #
+        # The client runs the full analysis; re-deriving a flat 80/90 from
+        # the coarse label here used to throw that away and report every
+        # detection to the guardian as the same confidence.
+        is_fraud = (event.action in ("warn", "block")) if event.action else (
+            event.label != "SAFE"
+        )
+        confidence = event.confidence if event.confidence is not None else (
+            0 if event.label == "SAFE" else 75
+        )
+        category = event.category or (
+            "safe" if event.label == "SAFE" else "unknown"
+        )
+        explanation = event.explanation or (
+            "Message appears safe." if not is_fraud
+            else f"Fraud detected in message from {event.sender}."
+        )
+        if event.mechanisms:
+            explanation = f"{explanation} | mechanisms: {', '.join(event.mechanisms)}"
 
         sms_record = SmsAnalysis(
             user_id=current_user.id,
             message=event.content,
             content_hash=event.message_hash,
-            is_scam=is_scam,
-            confidence=label_to_confidence.get(event.label, 50),
-            category=label_to_category.get(event.label, "unknown"),
-            explanation=label_to_explanation.get(event.label, "Analyzed by on-device AI."),
+            is_scam=is_fraud,
+            confidence=confidence,
+            category=category,
+            explanation=explanation,
         )
         db.add(sms_record)
 
-        # 3. Apply Risk Formula
+        # 4. Risk entry, so the message is resolvable and shows up linked
+        #    in /sms/sms-history and the false-positive flow. The old code
+        #    only touched RiskState, leaving every background detection
+        #    with risk_entry_id=null and unresolvable.
+        if is_fraud:
+            existing_entry = (
+                db.query(RiskEntry)
+                .filter(
+                    RiskEntry.user_id == current_user.id,
+                    RiskEntry.source_id == event.message_hash,
+                )
+                .first()
+            )
+            if not existing_entry:
+                db.add(
+                    RiskEntry(
+                        user_id=current_user.id,
+                        source_type="sms",
+                        source_id=event.message_hash,
+                        risk_score_contribution=max(1, confidence // 5),
+                        status="ACTIVE",
+                    )
+                )
+
+        # 5. Apply risk formula
         profile = db.query(RiskState).filter_by(user_id=current_user.id).first()
         if not profile:
             profile = RiskState(user_id=current_user.id, current_score=0)
             db.add(profile)
-            db.flush()  # Ensure profile is available for update
+            db.flush()
 
-        impact = -1 if event.label == 'SAFE' else (30 if event.label == 'PHISHING_LINK' else 15)
+        if not is_fraud:
+            impact = -1
+        else:
+            # Scale with the engine's confidence instead of the label.
+            impact = max(5, min(30, confidence // 3))
 
         # Check multiplier (if last scam was less than 2 hours ago)
         multiplier = 1.0
@@ -143,8 +199,17 @@ def handle_sms_event(
         profile.current_score = max(0, min(100, int(raw_new_score)))
 
         db.commit()
-        logger.info(f"SMS risk event processed for user {current_user.id}: label={event.label}, new_score={profile.current_score}")
-        return {"status": "success", "new_score": profile.current_score}
+        logger.info(
+            "SMS risk event for user %s: category=%s action=%s conf=%s new_score=%s",
+            current_user.id, category, event.action, confidence,
+            profile.current_score,
+        )
+        return {
+            "status": "success",
+            "new_score": profile.current_score,
+            "category": category,
+            "is_fraud": is_fraud,
+        }
 
     except HTTPException:
         raise

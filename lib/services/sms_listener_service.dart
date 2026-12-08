@@ -20,34 +20,12 @@ import 'package:another_telephony/telephony.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_logger.dart';
-import 'background_service.dart' show backgroundMessageHandler, processSms;
+import 'background_service.dart'
+    show backgroundMessageHandler, processSms, messageHash, claimMessageHash,
+        hasNoAnalysableContent;
 
 // ── Duplicate listener guard ──
 bool _listenerInitialized = false;
-
-// ── Dedup state (shared key with background_service.dart) ──
-const String _dedupKey = 'processed_sms_hashes';
-DateTime _lastProcessedAt = DateTime(2000);
-const Duration _debounceInterval = Duration(seconds: 3);
-
-String _quickHash(String text) {
-  final normalized = text.toLowerCase().trim().replaceAll(RegExp(r'\s+'), ' ');
-  return normalized.hashCode.toString();
-}
-
-/// Skip OTPs and very short messages — null-safe
-bool _isOtpOrCode(String? body) {
-  if (body == null || body.trim().isEmpty) return true;
-  final trimmed = body.trim().toLowerCase();
-  if (trimmed.length < 6) return true;
-  final digitCount = trimmed.replaceAll(RegExp(r'[^0-9]'), '').length;
-  if (trimmed.length <= 20 && digitCount / trimmed.length > 0.6) return true;
-  if (RegExp(r'\b(otp|code|verification|pin|password)\b').hasMatch(trimmed) &&
-      digitCount >= 4) {
-    return true;
-  }
-  return false;
-}
 
 /// Initialize the foreground SMS listener in the MAIN isolate.
 ///
@@ -109,35 +87,22 @@ Future<void> initializeSmsListener() async {
 
         AppLogger.info(LogCategory.sms, 'FG-MAIN SMS received from $sender');
 
-        if (body.trim().isEmpty || _isOtpOrCode(body)) {
-          AppLogger.info(LogCategory.sms, 'FG-MAIN SMS ignored: empty/OTP');
+        if (hasNoAnalysableContent(body)) {
+          AppLogger.info(LogCategory.sms, 'FG-MAIN SMS ignored: no content');
           return;
         }
-
-        // Debounce
-        final now = DateTime.now();
-        if (now.difference(_lastProcessedAt) < _debounceInterval) {
-          AppLogger.info(LogCategory.sms, 'FG-MAIN SMS debounced');
-          return;
-        }
-        _lastProcessedAt = now;
 
         try {
-          // Dedup with SharedPreferences
+          // Content-hash dedup, shared with the background isolate through
+          // SharedPreferences. No time-based debounce: dropping messages
+          // because they arrived close together loses exactly the bursts
+          // that matter.
           final prefs = await SharedPreferences.getInstance();
-          List<String> recentHashes = prefs.getStringList(_dedupKey) ?? [];
-          final hash = _quickHash(body);
-
-          if (recentHashes.contains(hash)) {
+          if (!await claimMessageHash(prefs, messageHash(body))) {
             AppLogger.info(LogCategory.sms, 'FG-MAIN SMS duplicate suppressed');
             return;
           }
 
-          recentHashes.add(hash);
-          if (recentHashes.length > 200) recentHashes.removeAt(0);
-          await prefs.setStringList(_dedupKey, recentHashes);
-
-          // 🚀 Forward to full intelligence pipeline
           AppLogger.info(LogCategory.sms, 'FG-MAIN SMS → pipeline');
           await processSms(body, sender);
         } catch (e) {

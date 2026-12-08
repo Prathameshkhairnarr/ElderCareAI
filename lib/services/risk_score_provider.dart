@@ -127,26 +127,25 @@ class RiskScoreProvider extends ChangeNotifier {
 
   /// Call after a scam is detected or SOS is triggered
   /// to immediately refresh the score.
+  ///
+  /// This no longer pushes the local score to the backend.
+  ///
+  /// It used to POST to /risk/sync so "guardians see the real-time score".
+  /// That endpoint never existed — every call returned 404 — so the push
+  /// was dead code, and the stale score it was meant to fix came from the
+  /// guardian dashboard reading RiskState.current_score directly instead of
+  /// through the decaying accessor. That is fixed server-side now.
+  ///
+  /// Pushing the client's number would also be wrong on its own terms: the
+  /// two scores are not on the same scale. For one fraud SMS the client
+  /// engine adds a bump of 6 while the server adds `confidence // 3` (~21),
+  /// so there is no reconciliation — whichever wrote last would simply
+  /// corrupt the other. The server already raises the score on
+  /// /risk/sms-event with the engine's real confidence, decays it on read,
+  /// and derives active_threats from RiskEntry, so it needs nothing from
+  /// here.
   Future<void> onThreatEvent() async {
     await refreshFromEngine(); // ⭐ always re-read from engine
-
-    // 🔴 Trigger guardian sync (non-blocking)
-    unawaited(_syncRiskToBackend());
-  }
-
-  Future<void> _syncRiskToBackend() async {
-    try {
-      await _api.syncRiskScore(
-        score: _localRiskScore,
-        activeThreats: _localActiveThreats,
-      );
-      AppLogger.info(
-        LogCategory.risk,
-        'Risk synced to backend: score=$_localRiskScore threats=$_localActiveThreats',
-      );
-    } catch (e) {
-      AppLogger.warn(LogCategory.risk, 'Guardian sync failed: $e');
-    }
   }
 
   // ── Decay timer ──

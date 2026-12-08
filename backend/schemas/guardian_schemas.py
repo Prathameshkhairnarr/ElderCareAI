@@ -3,7 +3,7 @@ Guardian schemas.
 """
 from typing import Optional, List
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from .schemas import AlertOut
 
 class GuardianCreate(BaseModel):
@@ -49,3 +49,12 @@ class ScamLogOut(BaseModel):
 
 class LinkElderRequest(BaseModel):
     elder_phone: str
+
+    @field_validator('elder_phone')
+    @classmethod
+    def valid_phone(cls, value):
+        import re
+        digits = re.sub(r'\D', '', value)
+        if len(digits) != 10 and not (len(digits) == 12 and digits.startswith('91')):
+            raise ValueError('Enter a 10-digit mobile number, optionally with +91.')
+        return digits[-10:]

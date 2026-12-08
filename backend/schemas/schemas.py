@@ -2,7 +2,7 @@
 Pydantic schemas for request / response validation.
 """
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -12,7 +12,7 @@ class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     phone: str = Field(..., min_length=10, max_length=20)
     password: str = Field(..., min_length=4)
-    role: str = Field(default="elder", pattern="^(elder|guardian|child|admin)$")
+    role: str = Field(default="elder", pattern="^(elder|guardian|admin)$")
 
 
 class LoginRequest(BaseModel):
@@ -110,7 +110,24 @@ class SmsRiskEvent(BaseModel):
     message_hash: str
     sender: str
     content: str
+
+    # Coarse legacy label, kept so older clients keep working.
     label: str = Field(..., pattern="^(SAFE|SCAM|PHISHING_LINK)$")
+
+    # Fields sent by the on-device SMS intelligence engine. Optional so a
+    # client built before the engine landed still validates.
+    category: Optional[str] = Field(
+        None, max_length=32,
+        description="otp | transaction | delivery | serviceInfo | promotional "
+                    "| personal | fraud | unknown",
+    )
+    sender_class: Optional[str] = Field(None, max_length=32)
+    action: Optional[str] = Field(
+        None, pattern="^(ignore|categorize|watch|warn|block)$"
+    )
+    confidence: Optional[int] = Field(None, ge=0, le=100)
+    mechanisms: Optional[List[str]] = Field(None, max_length=10)
+    explanation: Optional[str] = Field(None, max_length=1000)
 
 
 # ── Alert ─────────────────────────────────────────────

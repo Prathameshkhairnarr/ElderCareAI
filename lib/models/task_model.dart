@@ -1,4 +1,7 @@
 class TaskModel {
+  static DateTime _utc(String value) => DateTime.parse(
+    RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(value) ? value : '${value}Z',
+  );
   final int id;
   final int guardianId;
   final int elderId;
@@ -38,12 +41,16 @@ class TaskModel {
       taskType: json['task_type'],
       description: json['description'],
       iconKey: json['icon_key'],
-      scheduledTime: json['scheduled_time'] != null ? DateTime.parse(json['scheduled_time']) : null,
+      scheduledTime: json['scheduled_time'] != null
+          ? _utc(json['scheduled_time'])
+          : null,
       recurrence: json['recurrence'],
       status: json['status'],
       priority: json['priority'],
-      completedAt: json['completed_at'] != null ? DateTime.parse(json['completed_at']) : null,
-      createdAt: DateTime.parse(json['created_at']),
+      completedAt: json['completed_at'] != null
+          ? _utc(json['completed_at'])
+          : null,
+      createdAt: _utc(json['created_at']),
     );
   }
 

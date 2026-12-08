@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import '../services/settings_service.dart';
 import '../services/auth_service.dart';
+import '../app_colors.dart';
 import 'login_screen.dart';
+import 'guardian_circle_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class GuardianSettingsScreen extends StatefulWidget {
   const GuardianSettingsScreen({super.key});
@@ -12,30 +15,54 @@ class GuardianSettingsScreen extends StatefulWidget {
 
 class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
   final _settings = SettingsService();
-  final _auth     = AuthService();
+  final _auth = AuthService();
 
   // Profile (loaded from auth/storage)
   String? _guardianName;
   String? _guardianPhone;
 
   // Notification preferences
-  bool _smsAlerts      = true;
-  bool _sosAlerts      = true;
+  bool _smsAlerts = true;
+  bool _sosAlerts = true;
   bool _highRiskAlerts = true;
-  bool _dailySummary   = false;
+  bool _dailySummary = false;
 
-  // ── Accent colors (constant across themes) ────────────────────────────────
-  static const _blue   = Color(0xFF4FC3F7);
-  static const _green  = Color(0xFF00E676);
-  static const _amber  = Color(0xFFFFB74D);
-  static const _red    = Color(0xFFFF5252);
-  static const _purple = Color(0xFF7C4DFF);
+  // ── Accent colors ─────────────────────────────────────────────────────────
+  //
+  // These were held constant across themes on purpose, but the dark accents
+  // are too bright to read on a white card — neon green 00E676 on white fails
+  // contrast. The shared tokens carry a darker counterpart for light mode, so
+  // taking them from the theme fixes legibility and drops the hand-written
+  // `_isDark(context) ? ... : ...` branching this file had started doing.
+  Color get _blue => context.scheme.primary;
+  Color get _green => context.colors.success;
+  Color get _amber => context.colors.warning;
+  Color get _red => context.colors.danger;
+  Color get _purple => context.colors.info;
 
   @override
   void initState() {
     super.initState();
     _settings.addListener(_onSettingsChanged);
     _loadProfile();
+    _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final key = 'guardian_${_auth.currentUser?.id}_';
+    setState(() {
+      _smsAlerts = prefs.getBool('${key}sms') ?? true;
+      _sosAlerts = prefs.getBool('${key}sos') ?? true;
+      _highRiskAlerts = prefs.getBool('${key}risk') ?? true;
+      _dailySummary = prefs.getBool('${key}summary') ?? false;
+    });
+  }
+
+  Future<void> _savePreference(String name, bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('guardian_${_auth.currentUser?.id}_$name', value);
   }
 
   @override
@@ -52,7 +79,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
     final user = _auth.currentUser;
     if (user != null) {
       setState(() {
-        _guardianName  = user.name;
+        _guardianName = user.name;
         _guardianPhone = user.phone;
       });
     }
@@ -62,35 +89,26 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
   bool _isDark(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark;
 
-  Color _bg(BuildContext context) =>
-      Theme.of(context).scaffoldBackgroundColor;
+  Color _bg(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
 
-  Color _surface(BuildContext context) =>
-      _isDark(context) ? const Color(0xFF222244) : Colors.white;
+  // These resolved the same values the shared tokens now carry, by hand and
+  // per call site. Delegating keeps one source of truth.
+  Color _surface(BuildContext context) => context.colors.cardSurface;
 
-  Color _textPri(BuildContext context) =>
-      Theme.of(context).colorScheme.onSurface;
+  Color _textPri(BuildContext context) => context.colors.textPrimary;
 
-  Color _textSec(BuildContext context) =>
-      _isDark(context) ? const Color(0xFFB0B3C1) : const Color(0xFF6B7280);
+  Color _textSec(BuildContext context) => context.colors.textSecondary;
 
-  Color _borderColor(BuildContext context) =>
-      _isDark(context)
-          ? Colors.white.withOpacity(0.07)
-          : Colors.black.withOpacity(0.06);
+  Color _borderColor(BuildContext context) => context.colors.border;
 
-  Color _dividerColor(BuildContext context) =>
-      _isDark(context)
-          ? Colors.white.withOpacity(0.06)
-          : Colors.black.withOpacity(0.06);
+  Color _dividerColor(BuildContext context) => context.colors.border;
 
-  Color _switchTrackInactive(BuildContext context) =>
-      _isDark(context)
-          ? Colors.white.withOpacity(0.1)
-          : Colors.black.withOpacity(0.08);
+  Color _switchTrackInactive(BuildContext context) => _isDark(context)
+      ? Colors.white.withValues(alpha: 0.1)
+      : Colors.black.withValues(alpha: 0.08);
 
   Color _switchThumbInactive(BuildContext context) =>
-      _isDark(context) ? const Color(0xFFB0B3C1) : const Color(0xFF9CA3AF);
+      context.colors.textSecondary;
 
   void _logout() {
     showDialog(
@@ -122,7 +140,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 (route) => false,
               );
             },
-            child: const Text('Logout', style: TextStyle(color: _red)),
+            child: Text('Logout', style: TextStyle(color: _red)),
           ),
         ],
       ),
@@ -137,7 +155,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
       appBar: AppBar(
         backgroundColor: _bg(context),
         elevation: 0,
-        centerTitle: true,
+        centerTitle: false,
         title: Text(
           'Settings',
           style: TextStyle(
@@ -150,7 +168,35 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
         children: [
+          Text(
+            'Make care feel like you.',
+            style: TextStyle(
+              fontSize: 29,
+              fontWeight: FontWeight.w700,
+              color: _textPri(context),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Account, care circle and preferences',
+            style: TextStyle(color: _textSec(context), fontSize: 15),
+          ),
+          const SizedBox(height: 24),
           _buildProfileCard(context),
+          const SizedBox(height: 18),
+          Card(
+            child: ListTile(
+              contentPadding: const EdgeInsets.all(18),
+              leading: const Icon(Icons.diversity_1_outlined),
+              title: const Text('Guardian circle'),
+              subtitle: const Text('Connected guardians & sharing'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const GuardianCircleScreen()),
+              ),
+            ),
+          ),
           const SizedBox(height: 28),
           _buildNotificationsSection(context),
           const SizedBox(height: 28),
@@ -173,7 +219,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
       decoration: BoxDecoration(
         color: _surface(context),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: _blue.withOpacity(0.28)),
+        border: Border.all(color: _blue.withValues(alpha: 0.28)),
       ),
       child: Row(
         children: [
@@ -183,13 +229,16 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
             height: 58,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: _blue.withOpacity(0.14),
-              border: Border.all(color: _blue.withOpacity(0.4), width: 2.5),
+              color: _blue.withValues(alpha: 0.14),
+              border: Border.all(
+                color: _blue.withValues(alpha: 0.4),
+                width: 2.5,
+              ),
             ),
             child: Center(
               child: Text(
                 initial,
-                style: const TextStyle(
+                style: TextStyle(
                   color: _blue,
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
@@ -216,23 +265,33 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      Icon(Icons.phone_rounded, size: 12, color: _textSec(context)),
+                      Icon(
+                        Icons.phone_rounded,
+                        size: 12,
+                        color: _textSec(context),
+                      ),
                       const SizedBox(width: 4),
                       Text(
                         _guardianPhone!,
-                        style: TextStyle(color: _textSec(context), fontSize: 13),
+                        style: TextStyle(
+                          color: _textSec(context),
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                   ),
                 ],
                 const SizedBox(height: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
-                    color: _blue.withOpacity(0.14),
+                    color: _blue.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Text(
+                  child: Text(
                     'Guardian Account',
                     style: TextStyle(
                       color: _blue,
@@ -254,7 +313,12 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _sectionLabel(context, 'Notifications'),
+        _sectionLabel(context, 'Notification preferences'),
+        const SizedBox(height: 8),
+        Text(
+          'Notifications update while the Guardian app is running and online. Allow notifications in your phone settings.',
+          style: TextStyle(color: _textSec(context), fontSize: 13),
+        ),
         const SizedBox(height: 12),
         Container(
           decoration: BoxDecoration(
@@ -271,7 +335,10 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 title: 'SMS Scam Alerts',
                 subtitle: 'Notify when a scam SMS is detected',
                 value: _smsAlerts,
-                onChanged: (v) => setState(() => _smsAlerts = v),
+                onChanged: (v) {
+                  setState(() => _smsAlerts = v);
+                  _savePreference('sms', v);
+                },
               ),
               _dividerWidget(context),
               _toggleTile(
@@ -279,9 +346,12 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 icon: Icons.emergency_share_rounded,
                 iconColor: _red,
                 title: 'SOS Alerts',
-                subtitle: 'Immediate ping on Shake-to-SOS',
+                subtitle: 'Notify when a shared SOS alert arrives',
                 value: _sosAlerts,
-                onChanged: (v) => setState(() => _sosAlerts = v),
+                onChanged: (v) {
+                  setState(() => _sosAlerts = v);
+                  _savePreference('sos', v);
+                },
               ),
               _dividerWidget(context),
               _toggleTile(
@@ -291,17 +361,23 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
                 title: 'High Risk Score Alert',
                 subtitle: 'Alert when risk score exceeds 75',
                 value: _highRiskAlerts,
-                onChanged: (v) => setState(() => _highRiskAlerts = v),
+                onChanged: (v) {
+                  setState(() => _highRiskAlerts = v);
+                  _savePreference('risk', v);
+                },
               ),
               _dividerWidget(context),
               _toggleTile(
                 context: context,
                 icon: Icons.summarize_rounded,
                 iconColor: _green,
-                title: 'Daily Health Summary',
-                subtitle: 'Evening report on elder\'s activity',
+                title: 'Daily Care Summary',
+                subtitle: 'After 6 pm: elders, unread alerts and pending tasks',
                 value: _dailySummary,
-                onChanged: (v) => setState(() => _dailySummary = v),
+                onChanged: (v) {
+                  setState(() => _dailySummary = v);
+                  _savePreference('summary', v);
+                },
               ),
             ],
           ),
@@ -325,14 +401,26 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
           ),
           child: Column(
             children: [
-              _themeTile(context, ThemeMode.light, 'Light Mode',
-                  Icons.wb_sunny_rounded),
+              _themeTile(
+                context,
+                ThemeMode.light,
+                'Light Mode',
+                Icons.wb_sunny_rounded,
+              ),
               _dividerWidget(context),
-              _themeTile(context, ThemeMode.dark, 'Dark Mode',
-                  Icons.dark_mode_rounded),
+              _themeTile(
+                context,
+                ThemeMode.dark,
+                'Dark Mode',
+                Icons.dark_mode_rounded,
+              ),
               _dividerWidget(context),
-              _themeTile(context, ThemeMode.system, 'System Default',
-                  Icons.settings_brightness_rounded),
+              _themeTile(
+                context,
+                ThemeMode.system,
+                'System Default',
+                Icons.settings_brightness_rounded,
+              ),
             ],
           ),
         ),
@@ -351,7 +439,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
           decoration: BoxDecoration(
             color: _surface(context),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: _red.withOpacity(0.2)),
+            border: Border.all(color: _red.withValues(alpha: 0.2)),
           ),
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(
@@ -361,12 +449,12 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
             leading: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: _red.withOpacity(0.1),
+                color: _red.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(Icons.logout_rounded, color: _red, size: 18),
+              child: Icon(Icons.logout_rounded, color: _red, size: 18),
             ),
-            title: const Text(
+            title: Text(
               'Logout',
               style: TextStyle(
                 color: _red,
@@ -378,7 +466,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
               'Sign out of your guardian account',
               style: TextStyle(color: _textSec(context), fontSize: 12),
             ),
-            trailing: const Icon(
+            trailing: Icon(
               Icons.arrow_forward_ios_rounded,
               size: 14,
               color: _red,
@@ -403,11 +491,8 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
     );
   }
 
-  Widget _dividerWidget(BuildContext context) => Divider(
-        height: 0.5,
-        indent: 56,
-        color: _dividerColor(context),
-      );
+  Widget _dividerWidget(BuildContext context) =>
+      Divider(height: 0.5, indent: 56, color: _dividerColor(context));
 
   Widget _toggleTile({
     required BuildContext context,
@@ -423,7 +508,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
       leading: Container(
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: iconColor.withOpacity(0.12),
+          color: iconColor.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(icon, color: iconColor, size: 18),
@@ -444,7 +529,7 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
         value: value,
         onChanged: onChanged,
         activeColor: _blue,
-        activeTrackColor: _blue.withOpacity(0.3),
+        activeTrackColor: _blue.withValues(alpha: 0.3),
         inactiveTrackColor: _switchTrackInactive(context),
         inactiveThumbColor: _switchThumbInactive(context),
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -465,10 +550,10 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: selected
-              ? _blue.withOpacity(0.14)
+              ? _blue.withValues(alpha: 0.14)
               : _isDark(context)
-                  ? Colors.white.withOpacity(0.06)
-                  : Colors.black.withOpacity(0.04),
+              ? Colors.white.withValues(alpha: 0.06)
+              : Colors.black.withValues(alpha: 0.04),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(
@@ -489,14 +574,10 @@ class _GuardianSettingsScreenState extends State<GuardianSettingsScreen> {
           ? Container(
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                color: _blue.withOpacity(0.15),
+                color: _blue.withValues(alpha: 0.15),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
-                Icons.check_rounded,
-                color: _blue,
-                size: 14,
-              ),
+              child: Icon(Icons.check_rounded, color: _blue, size: 14),
             )
           : null,
       onTap: () => _settings.updateThemeMode(mode),

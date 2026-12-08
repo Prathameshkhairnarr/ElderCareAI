@@ -96,7 +96,7 @@ class SpeechService {
     void Function()? onTimeout,
     String localeId = 'hi_IN',
     Duration listenFor = const Duration(seconds: 40),
-    Duration pauseFor = const Duration(milliseconds: 3500),
+    Duration pauseFor = const Duration(milliseconds: 1800),
   }) async {
     if (_isListening) return; // prevent double-listen
 

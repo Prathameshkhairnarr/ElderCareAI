@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:ui';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -10,7 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../config/api_config.dart';
-import 'sms_classifier.dart';
+import 'sms_intelligence/sms_intelligence.dart';
+import 'sms_intelligence/sms_verdict.dart';
 import 'risk_score_engine.dart';
 import 'risk_score_provider.dart';
 import 'alert_policy.dart';
@@ -27,39 +30,136 @@ const String _serviceChannelId = 'elder_care_service';
 const int notificationId = 888;
 const String _baseUrl = ApiConfig.baseUrl;
 
-// ── Dedup & Debounce State (persistent) ──
+// ── Dedup state (persistent) ──
 const String _dedupKey = 'processed_sms_hashes';
-DateTime _lastProcessedAt = DateTime(2000);
-const Duration _debounceInterval = Duration(seconds: 3);
+const int _dedupCapacity = 300;
 
-// ── Throttle for backend risk-score sync ──
-DateTime _lastBackendSyncAt = DateTime(2000);
-const Duration _backendSyncThrottle = Duration(minutes: 2);
+// ── Throttle for the periodic "all clear" backend sync ──
+DateTime _lastSafeSyncAt = DateTime(2000);
+const Duration _safeSyncThrottle = Duration(minutes: 15);
 
 // ── Max message length to prevent OOM ──
 const int _maxMessageLength = 2000;
 
+// ── Contact cache ──
+// Loading the full address book on every SMS cost hundreds of milliseconds
+// and real battery in a background isolate. Cache the last-10-digit
+// suffixes and refresh on a timer instead.
+Set<String>? _contactSuffixes;
+DateTime _contactsLoadedAt = DateTime(2000);
+const Duration _contactCacheTtl = Duration(minutes: 30);
+
 // ── Helpers ──
 
-String _quickHash(String text) {
+/// Content hash used for de-duplication and for the backend's idempotency
+/// key. SHA-256 of the normalized text so the client and the server derive
+/// the same value — `String.hashCode` is neither stable across platforms
+/// nor comparable with the server's digest.
+String messageHash(String text) {
   final normalized = text.toLowerCase().trim().replaceAll(RegExp(r'\s+'), ' ');
-  return normalized.hashCode.toString();
+  return sha256.convert(utf8.encode(normalized)).toString();
 }
 
-/// Skip OTPs and very short messages — null-safe
-bool _isOtpOrCode(String? body) {
-  if (body == null || body.trim().isEmpty) return true;
-  final trimmed = body.trim().toLowerCase();
-  if (trimmed.length < 6) return true;
-  final digitCount = trimmed.replaceAll(RegExp(r'[^0-9]'), '').length;
-  if (trimmed.length <= 20 && digitCount / trimmed.length > 0.6) return true;
-
-  // Enhanced OTP filter based on common keywords
-  if (RegExp(r'\b(otp|code|verification|pin|password)\b').hasMatch(trimmed) &&
-      digitCount >= 4) {
-    return true;
-  }
+/// The only messages worth discarding before analysis are the ones with no
+/// analysable content.
+///
+/// There used to be an OTP pre-filter here that dropped anything containing
+/// "otp", "code", "verification", "pin" or "password" together with four or
+/// more digits. Measured against the corpus in test/support/, it silently
+/// discarded OTP-phishing, KYC-phishing and UPI-PIN fraud — the three most
+/// common ways Indian elders actually lose money — before the classifier
+/// ever saw them. OTP handling now belongs to the engine, which has an
+/// `otp` category for the legitimate ones.
+bool hasNoAnalysableContent(String? body) {
+  if (body == null) return true;
+  final trimmed = body.trim();
+  if (trimmed.length < 3) return true;
   return false;
+}
+
+/// Last-10-digit suffixes of every saved contact number.
+Future<Set<String>> _contactSuffixSet() async {
+  final now = DateTime.now();
+  if (_contactSuffixes != null &&
+      now.difference(_contactsLoadedAt) < _contactCacheTtl) {
+    return _contactSuffixes!;
+  }
+  final out = <String>{};
+  try {
+    if (await Permission.contacts.isGranted) {
+      final contacts = await FlutterContacts.getContacts(withProperties: true);
+      for (final c in contacts) {
+        for (final phone in c.phones) {
+          final digits = phone.number.replaceAll(RegExp(r'[^\d]'), '');
+          if (digits.length >= 10) {
+            out.add(digits.substring(digits.length - 10));
+          } else if (digits.isNotEmpty) {
+            out.add(digits);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    AppLogger.warn(LogCategory.sms, 'Contact cache load failed: $e');
+    // Keep any previously cached set rather than losing contact awareness.
+    if (_contactSuffixes != null) return _contactSuffixes!;
+  }
+  _contactSuffixes = out;
+  _contactsLoadedAt = now;
+  return out;
+}
+
+/// Invalidate the contact cache (call after the user edits contacts).
+void invalidateContactCache() {
+  _contactSuffixes = null;
+  _contactsLoadedAt = DateTime(2000);
+}
+
+Future<bool> _isSavedContact(String sender) async {
+  final normalized = sender.replaceAll(RegExp(r'[^\d]'), '');
+  if (normalized.length < 10) return false; // DLT headers are not contacts
+  final target = normalized.substring(normalized.length - 10);
+  final suffixes = await _contactSuffixSet();
+  return suffixes.contains(target);
+}
+
+/// Load `.env` into THIS isolate if it is not already loaded.
+///
+/// `dotenv.load()` runs in `main()`, on the main isolate. The background
+/// service and the killed-app SMS handler are separate isolates with their
+/// own memory, so without this they have no environment at all: every
+/// `ApiConfig` key read there threw `NotInitializedError`, which on this
+/// isolate is unhandled because there is no `runZonedGuarded` around it.
+/// That is how a scam SMS arriving while the app was killed could take the
+/// protection service down.
+///
+/// ApiConfig also tolerates an unloaded dotenv now, so this is what makes
+/// voice alerts and the AI brain actually work in the background rather
+/// than silently degrade.
+Future<void> ensureEnvLoaded() async {
+  try {
+    if (dotenv.isInitialized && dotenv.env.isNotEmpty) return;
+    await dotenv.load(fileName: '.env');
+    AppLogger.info(LogCategory.lifecycle, 'dotenv loaded in background isolate');
+  } catch (e) {
+    AppLogger.warn(
+      LogCategory.lifecycle,
+      'dotenv unavailable in background isolate: $e — '
+      'continuing with built-in defaults',
+    );
+  }
+}
+
+/// Record a hash as seen. Returns false when it was already present.
+Future<bool> claimMessageHash(SharedPreferences prefs, String hash) async {
+  final recent = prefs.getStringList(_dedupKey) ?? <String>[];
+  if (recent.contains(hash)) return false;
+  recent.add(hash);
+  while (recent.length > _dedupCapacity) {
+    recent.removeAt(0);
+  }
+  await prefs.setStringList(_dedupKey, recent);
+  return true;
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -76,176 +176,109 @@ Future<void> processSms(String body, String sender) async {
         ? body.substring(0, _maxMessageLength)
         : body;
 
-    // --- TRUECALLER-STYLE CONTACT BYPASS ---
-    bool isContact = false;
-    try {
-      if (await Permission.contacts.isGranted) {
-        String normalizedSender = sender.replaceAll(RegExp(r'[^\d+]'), '');
-        // Only verify against contacts if sender appears to be a normal phone number
-        if (normalizedSender.length >= 10) { 
-          List<Contact> contacts = await FlutterContacts.getContacts(withProperties: true);
-          String matchTarget = normalizedSender.length > 10 
-              ? normalizedSender.substring(normalizedSender.length - 10) 
-              : normalizedSender;
-              
-          for (var c in contacts) {
-             for (var phone in c.phones) {
-                String normalizedPhone = phone.number.replaceAll(RegExp(r'[^\d]'), '');
-                if (normalizedPhone.endsWith(matchTarget)) {
-                   isContact = true;
-                   break;
-                }
-             }
-             if (isContact) break;
-          }
-        }
-      }
-    } catch (e) {
-      AppLogger.warn(LogCategory.sms, 'Contact check bypassed due to error: $e');
-    }
+    final prefs = await SharedPreferences.getInstance();
 
-    // ── STEP 1: On-device heuristic classification (instant, 0 network) ──
-    final classification = SmsClassifier.classify(
+    // Both background entry points land here, so this is the one place
+    // that guarantees the isolate has its environment before anything
+    // touches ApiConfig. It is a no-op once loaded.
+    await ensureEnvLoaded();
+
+    // ── STEP 1: Sender identity (cached address-book lookup) ──
+    final isContact = await _isSavedContact(sender);
+
+    // ── STEP 2: Analysis — on device, no network ──
+    await SmsIntelligence.warmUp(
+      promotedHeaders:
+          (prefs.getStringList('user_promoted_dlt_headers') ?? []).toSet(),
+    );
+
+    final verdict = SmsIntelligence.analyze(
       safeBody,
       sender: sender,
       isContact: isContact,
+      priorReports: _reputationFor(prefs, sender),
+      receivedAt: DateTime.now(),
     );
+
     AppLogger.info(
       LogCategory.sms,
-      'SMS classified: ${classification.label} risk=${classification.riskScore}',
+      'SMS ${verdict.category.label} action=${verdict.action.name} '
+      'score=${verdict.fraudScore} sender=${verdict.senderClass.name}',
     );
 
-    // ── STEP 1.5: Save classified result locally for Recent Messages ──
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final localResults = prefs.getStringList('local_sms_results') ?? [];
-      final entry = jsonEncode({
-        'sender': sender,
-        'body': safeBody,
-        'riskScore': classification.riskScore,
-        'category': classification.scamType,
-        'isFraud': classification.isScam,
-        'explanation': classification.explanation,
-        'isResolved': false,
-        'timestamp': DateTime.now().toIso8601String(),
-      });
-      localResults.insert(0, entry); // newest first
-      // Keep max 50 local entries
-      if (localResults.length > 50) {
-        localResults.removeRange(50, localResults.length);
-      }
-      await prefs.setStringList('local_sms_results', localResults);
-    } catch (e) {
-      AppLogger.error(LogCategory.sms, 'Local SMS save failed: $e');
-    }
+    // Nothing to record at all.
+    if (verdict.action == SmsAction.ignore) return;
 
-    // ── STEP 2: Update dynamic risk score ──
+    // ── STEP 3: File it under its category, whatever it is ──
+    await _saveLocalResult(prefs, sender, safeBody, verdict);
+
+    // ── STEP 4: Risk score — only confirmed fraud moves it ──
+    //
+    // This is the fix for "the app treats every SMS as a scam and pushes
+    // the score up". Benign categories and the `watch` tier report
+    // affectsRiskScore == false, so bills, promos, OTPs and borderline
+    // messages leave the score untouched. A safe message still nudges the
+    // score down so it decays with ordinary traffic.
     final updatedScore = await RiskScoreEngine.recordEvent(
-      isScam: classification.isScam,
-      riskScore: classification.riskScore,
+      isScam: verdict.affectsRiskScore,
+      riskScore: verdict.fraudScore,
     );
-    AppLogger.info(LogCategory.risk, 'Risk score updated: $updatedScore');
 
-    // ── STEP 3: Backend sync (only for high-risk messages) ──
-    if (classification.isScam) {
-      await _syncWithBackend(safeBody, sender, classification);
-      // Trigger reactive UI refresh — catch any error silently
+    // ── STEP 5: Backend sync ──
+    if (verdict.visibleToGuardian) {
+      await _syncWithBackend(safeBody, sender, verdict);
       try {
         RiskScoreProvider().onThreatEvent();
       } catch (_) {
-        // Background isolate may not have access to UI provider — safe to ignore
+        // Background isolate has no UI provider — safe to ignore.
       }
     } else {
-      // Safe SMS: throttled score-only sync (max once per 2 min)
+      // Periodic all-clear so the server-side score decays too. The old
+      // code set a timestamp here and never sent anything, which left the
+      // backend's SAFE decay path unreachable.
       final now = DateTime.now();
-      if (now.difference(_lastBackendSyncAt) > _backendSyncThrottle) {
-        _lastBackendSyncAt = now;
+      if (now.difference(_lastSafeSyncAt) > _safeSyncThrottle) {
+        _lastSafeSyncAt = now;
+        await _syncWithBackend(safeBody, sender, verdict);
       }
     }
 
-    // ── STEP 4: Smart alert policy ──
-    if (classification.isScam) {
-      final shouldNotify = AlertPolicy.shouldAlert(
-        currentRiskScore: updatedScore,
-        smsRiskScore: classification.riskScore,
-        scamType: classification.scamType,
-      );
-
-      // Save scam alert locally for Safety Alerts screen
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final localAlerts = prefs.getStringList('local_safety_alerts') ?? [];
-
-        // Determine severity based on risk score
-        String severity = 'medium';
-        if (classification.riskScore >= 80) {
-          severity = 'critical';
-        } else if (classification.riskScore >= 50) {
-          severity = 'high';
-        }
-
-        final alertEntry = jsonEncode({
-          'title': classification.label == 'PHISHING_LINK'
-              ? 'Dangerous Link Detected'
-              : 'Scam SMS Detected',
-          'details': '${classification.explanation}\n\nFrom: $sender\nMessage: ${safeBody.length > 100 ? '${safeBody.substring(0, 100)}...' : safeBody}',
-          'alert_type': 'sms_fraud',
-          'severity': severity,
-          'created_at': DateTime.now().toIso8601String(),
-        });
-
-        localAlerts.insert(0, alertEntry);
-        // Keep max 100 alerts
-        if (localAlerts.length > 100) {
-          localAlerts.removeRange(100, localAlerts.length);
-        }
-        await prefs.setStringList('local_safety_alerts', localAlerts);
-      } catch (e) {
-        AppLogger.error(LogCategory.sms, 'Local alert save failed: $e');
+    // ── STEP 6: Alert the elder, only for fraud ──
+    if (!verdict.alertsElder) {
+      if (verdict.action == SmsAction.watch) {
+        AppLogger.info(
+          LogCategory.sms,
+          'Recorded for guardian review, elder not alerted: '
+          '${verdict.explanation}',
+        );
       }
+      return;
+    }
 
-      if (shouldNotify) {
-        final isHighConfidence = classification.confidenceTier == ConfidenceTier.high;
-        if (isHighConfidence) {
-          // HIGH CONFIDENCE: loud voice alert + red banner
-          String titlePrefix = classification.label == 'PHISHING_LINK'
-              ? '🛑 Dangerous Link'
-              : '🚨 Potential Scam Threat';
-          _showNotification(
-            '$titlePrefix from $sender',
-            classification.explanation,
-            true,
-          );
+    await _recordSafetyAlert(prefs, sender, safeBody, verdict);
+    await _bumpReputation(prefs, sender);
 
-          // ── Loud Voice Alert for High-Confidence Scam ──
-          try {
-            VoiceAlertService().speakAlert(
-              'Warning! Yeh message scam ho sakta hai. $sender se aaya hai. '
-              'Kripya is message ka jawab na de.',
-              priority: AlertPriority.high,
-              category: AlertCategory.scam,
-            );
-          } catch (_) {}
+    final allowed = AlertPolicy.shouldAlert(
+      currentRiskScore: updatedScore,
+      smsRiskScore: verdict.fraudScore,
+      scamType: verdict.category.label,
+      isCritical: verdict.action == SmsAction.block,
+    );
+    if (!allowed) {
+      AppLogger.info(LogCategory.sms, 'Alert suppressed by cooldown policy');
+      return;
+    }
 
-          AppLogger.info(
-            LogCategory.sms,
-            'High-confidence scam alert + loud voice fired for ${classification.scamType}',
-          );
-        } else {
-          // MEDIUM CONFIDENCE: silent entry, shows in Alert History, no scary voice alert
-          AppLogger.info(
-            LogCategory.sms,
-            'Medium-confidence threat recorded silently (no scary voice alert) for review: ${classification.scamType}',
-          );
-        }
-      } else {
-        AppLogger.info(LogCategory.sms, 'Alert suppressed by policy');
-      }
+    final title = verdict.action == SmsAction.block
+        ? '🚨 Dhokhadhadi ka message'
+        : '⚠️ Sandigdh message';
+    _showNotification('$title — $sender', verdict.elderReason, true);
 
+    if (verdict.action == SmsAction.block) {
+      _speakScamWarning(sender, verdict.elderReason);
     }
   } catch (e, stackTrace) {
     AppLogger.error(LogCategory.sms, 'CRITICAL ERROR in processSms: $e');
-    // Log stack trace only in debug
     assert(() {
       // ignore: avoid_print
       print(stackTrace);
@@ -255,11 +288,173 @@ Future<void> processSms(String body, String sender) async {
   }
 }
 
-/// Sync a high-risk SMS with the backend (stores + creates alert + updates server risk).
+/// Speak a scam warning without blocking the SMS pipeline.
+///
+/// Speech must be fire-and-forget. Awaiting it serialises message
+/// processing behind text-to-speech: TTS initialisation enumerates every
+/// installed voice (473 on the test device) and speaking the warning takes
+/// seconds, so a burst of scam messages would stall the background isolate
+/// for as long as it took to finish talking about the first one.
+///
+/// But fire-and-forget is exactly what caused the original crash: an async
+/// failure with nothing attached to it becomes an unhandled error, and the
+/// background isolate has no `runZonedGuarded`. The fix is to not await the
+/// future while still attaching handlers to it, so the failure is logged
+/// instead of escaping.
+///
+/// The elder has already been shown a notification by this point; speech is
+/// an enhancement, never the only warning. VoiceAlertService does its own
+/// de-duplication and rate limiting, so repeated calls are safe.
+void _speakScamWarning(String sender, String reason) {
+  try {
+    VoiceAlertService()
+        .speakAlert(
+          'Saavdhan! $sender se aaya message dhokha ho sakta hai. '
+          '$reason. Is message ka jawab na de, '
+          'koi link na kholen, aur kisi ko OTP ya PIN na bataye.',
+          priority: AlertPriority.high,
+          category: AlertCategory.scam,
+        )
+        .timeout(const Duration(seconds: 30))
+        .then((spoken) {
+          if (!spoken) {
+            AppLogger.info(
+              LogCategory.sms,
+              'Voice alert skipped by VoiceAlertService filters',
+            );
+          }
+        })
+        .catchError((Object e) {
+          AppLogger.warn(LogCategory.sms, 'Voice alert failed: $e');
+        });
+  } catch (e) {
+    // A synchronous throw before the future even exists.
+    AppLogger.warn(LogCategory.sms, 'Voice alert could not start: $e');
+  }
+}
+
+// ── Local persistence ──
+
+Future<void> _saveLocalResult(
+  SharedPreferences prefs,
+  String sender,
+  String body,
+  SmsVerdict verdict,
+) async {
+  try {
+    final results = prefs.getStringList('local_sms_results') ?? [];
+    results.insert(
+      0,
+      jsonEncode({
+        'sender': sender,
+        'body': body,
+        'riskScore': verdict.fraudScore,
+        'category': verdict.category.name,
+        'categoryLabel': verdict.category.label,
+        'senderClass': verdict.senderClass.name,
+        'action': verdict.action.name,
+        'mechanisms': verdict.mechanisms.map((m) => m.name).toList(),
+        'isFraud': verdict.isFraud,
+        'explanation': verdict.explanation,
+        'elderReason': verdict.elderReason,
+        'isResolved': false,
+        'timestamp': DateTime.now().toIso8601String(),
+      }),
+    );
+    if (results.length > 50) results.removeRange(50, results.length);
+    await prefs.setStringList('local_sms_results', results);
+  } catch (e) {
+    AppLogger.error(LogCategory.sms, 'Local SMS save failed: $e');
+  }
+}
+
+Future<void> _recordSafetyAlert(
+  SharedPreferences prefs,
+  String sender,
+  String body,
+  SmsVerdict verdict,
+) async {
+  try {
+    final alerts = prefs.getStringList('local_safety_alerts') ?? [];
+    final severity = verdict.action == SmsAction.block
+        ? (verdict.fraudScore >= 85 ? 'critical' : 'high')
+        : 'medium';
+    final preview =
+        body.length > 100 ? '${body.substring(0, 100)}...' : body;
+    alerts.insert(
+      0,
+      jsonEncode({
+        'title': verdict.mechanisms.contains(FraudMechanism.hostileLink)
+            ? 'Khatarnak link mila'
+            : 'Dhokhadhadi ka SMS',
+        'details': '${verdict.elderReason}\n\nFrom: $sender\nMessage: $preview',
+        'alert_type': 'sms_fraud',
+        'severity': severity,
+        'category': verdict.category.name,
+        'mechanisms': verdict.mechanisms.map((m) => m.name).toList(),
+        'created_at': DateTime.now().toIso8601String(),
+      }),
+    );
+    if (alerts.length > 100) alerts.removeRange(100, alerts.length);
+    await prefs.setStringList('local_safety_alerts', alerts);
+  } catch (e) {
+    AppLogger.error(LogCategory.sms, 'Local alert save failed: $e');
+  }
+}
+
+// ── Local sender reputation ──
+
+const String _reputationKey = 'sms_sender_reputation';
+
+int _reputationFor(SharedPreferences prefs, String sender) {
+  try {
+    final raw = prefs.getString(_reputationKey);
+    if (raw == null) return 0;
+    final map = jsonDecode(raw) as Map<String, dynamic>;
+    final key = _reputationKeyFor(sender);
+    final v = map[key];
+    return v is int ? v : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+Future<void> _bumpReputation(SharedPreferences prefs, String sender) async {
+  try {
+    final raw = prefs.getString(_reputationKey);
+    final map = raw == null
+        ? <String, dynamic>{}
+        : (jsonDecode(raw) as Map<String, dynamic>);
+    final key = _reputationKeyFor(sender);
+    final current = map[key];
+    map[key] = (current is int ? current : 0) + 1;
+    // Bound the store.
+    if (map.length > 200) {
+      final keys = map.keys.toList();
+      for (final k in keys.take(map.length - 200)) {
+        map.remove(k);
+      }
+    }
+    await prefs.setString(_reputationKey, jsonEncode(map));
+  } catch (_) {}
+}
+
+String _reputationKeyFor(String sender) {
+  final digits = sender.replaceAll(RegExp(r'[^\d]'), '');
+  if (digits.length >= 10) return digits.substring(digits.length - 10);
+  return sender.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+}
+
+/// Sync a verdict with the backend.
+///
+/// The engine's real category and confidence are sent, instead of the
+/// three-value label the old payload carried. The server used to re-derive
+/// confidence from that label as a flat 80 or 90, so a borderline message
+/// and an obvious attack both reached the guardian dashboard as "80%".
 Future<void> _syncWithBackend(
   String body,
   String sender,
-  SmsClassification classification,
+  SmsVerdict verdict,
 ) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -277,16 +472,26 @@ Future<void> _syncWithBackend(
             'Authorization': 'Bearer $token',
           },
           body: jsonEncode({
-            'message_hash': _quickHash(body),
+            'message_hash': messageHash(body),
             'sender': sender,
             'content': body,
-            'label': classification.label,
+            // Retained for older server builds that validate this field.
+            'label': verdict.isFraud
+                ? (verdict.mechanisms.contains(FraudMechanism.hostileLink)
+                    ? 'PHISHING_LINK'
+                    : 'SCAM')
+                : 'SAFE',
+            'category': verdict.category.name,
+            'sender_class': verdict.senderClass.name,
+            'action': verdict.action.name,
+            'confidence': verdict.fraudScore,
+            'mechanisms': verdict.mechanisms.map((m) => m.name).toList(),
+            'explanation': verdict.explanation,
           }),
         )
         .timeout(const Duration(seconds: 10));
 
     if (response.statusCode == 200) {
-      _lastBackendSyncAt = DateTime.now();
       AppLogger.info(LogCategory.sms, 'Backend sync OK');
     } else {
       AppLogger.warn(
@@ -298,7 +503,7 @@ Future<void> _syncWithBackend(
     AppLogger.warn(LogCategory.sms, 'Backend sync timed out');
   } catch (e) {
     AppLogger.error(LogCategory.sms, 'Backend sync error: $e');
-    // Fail silently — on-device classification already handled it
+    // Fail silently — on-device analysis already handled it.
   }
 }
 
@@ -316,25 +521,16 @@ Future<void> backgroundMessageHandler(SmsMessage message) async {
 
     AppLogger.info(LogCategory.sms, 'BG SMS received from $sender');
 
-    if (body.trim().isEmpty || _isOtpOrCode(body)) {
-      AppLogger.info(LogCategory.sms, 'BG SMS ignored: empty/OTP');
+    if (hasNoAnalysableContent(body)) {
+      AppLogger.info(LogCategory.sms, 'BG SMS ignored: no content');
       return;
     }
 
-    final hash = _quickHash(body);
     final prefs = await SharedPreferences.getInstance();
-    List<String> recentHashes = prefs.getStringList(_dedupKey) ?? [];
-
-    if (recentHashes.contains(hash)) {
+    if (!await claimMessageHash(prefs, messageHash(body))) {
       AppLogger.info(LogCategory.sms, 'BG SMS duplicate suppressed');
       return;
     }
-
-    recentHashes.add(hash);
-    if (recentHashes.length > 200) {
-      recentHashes.removeAt(0); // Keep max 200 items
-    }
-    await prefs.setStringList(_dedupKey, recentHashes);
 
     await processSms(body, sender);
   } catch (e) {
@@ -349,6 +545,7 @@ void onStart(ServiceInstance service) async {
   try {
     AppLogger.info(LogCategory.lifecycle, 'Background service starting');
     DartPluginRegistrant.ensureInitialized();
+    await ensureEnvLoaded();
 
     // Init notifications
     try {
@@ -429,33 +626,25 @@ void onStart(ServiceInstance service) async {
 
           AppLogger.info(LogCategory.sms, 'FG SMS received from $sender');
 
-          if (body.trim().isEmpty || _isOtpOrCode(body)) {
-            AppLogger.info(LogCategory.sms, 'FG SMS ignored: empty/OTP');
+          if (hasNoAnalysableContent(body)) {
+            AppLogger.info(LogCategory.sms, 'FG SMS ignored: no content');
             return;
           }
-
-          // Debounce
-          final now = DateTime.now();
-          if (now.difference(_lastProcessedAt) < _debounceInterval) {
-            AppLogger.info(LogCategory.sms, 'FG SMS debounced');
-            return;
-          }
-          _lastProcessedAt = now;
 
           try {
-            // Dedup with SharedPreferences
+            // Content-hash dedup only.
+            //
+            // There used to be a blanket 3-second debounce here that
+            // dropped any message arriving soon after another, regardless
+            // of content. During an SMS burst — exactly when a scam
+            // campaign lands — most messages were discarded unread. The
+            // hash check already suppresses genuine duplicates, so the
+            // debounce only ever cost coverage.
             final prefs = await SharedPreferences.getInstance();
-            List<String> recentHashes = prefs.getStringList(_dedupKey) ?? [];
-            final hash = _quickHash(body);
-
-            if (recentHashes.contains(hash)) {
+            if (!await claimMessageHash(prefs, messageHash(body))) {
               AppLogger.info(LogCategory.sms, 'FG SMS duplicate suppressed');
               return;
             }
-
-            recentHashes.add(hash);
-            if (recentHashes.length > 200) recentHashes.removeAt(0);
-            await prefs.setStringList(_dedupKey, recentHashes);
 
             AppLogger.info(LogCategory.sms, 'FG SMS → pipeline');
             await processSms(body, sender);
@@ -487,11 +676,20 @@ void onStart(ServiceInstance service) async {
 //  NOTIFICATIONS
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+/// Monotonic notification ids. The previous code used
+/// `DateTime.now().millisecond`, which only spans 0–999 and collides often,
+/// so a second alert would silently replace the first.
+int _notificationSeq = 1000;
+int _nextNotificationId() {
+  _notificationSeq = _notificationSeq >= 0x7FFFFFF0 ? 1000 : _notificationSeq + 1;
+  return _notificationSeq;
+}
+
 void _showNotification(String title, String body, bool isScam) async {
   try {
     final plugin = FlutterLocalNotificationsPlugin();
     await plugin.show(
-      DateTime.now().millisecond,
+      _nextNotificationId(),
       title,
       body,
       NotificationDetails(

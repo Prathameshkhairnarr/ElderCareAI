@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../config/api_config.dart';
 import '../services/app_logger.dart';
+import 'emotion_tagger.dart';
 import 'tts_text_cleaner.dart';
 
 /// Reason for Edge TTS failure — used for precise fallback logging.
@@ -36,15 +38,42 @@ class EdgeTtsService {
   EdgeTtsService._();
   static final EdgeTtsService instance = EdgeTtsService._();
 
-  /// Timeout for API requests.
-  static const _requestTimeout = Duration(seconds: 15);
+  /// Persistent HTTP client to reuse TLS connection to Render backend.
+  static final http.Client _httpClient = http.Client();
 
-  /// LRU cache: text+voice hash → MP3 bytes.
+  /// Timeout for API requests.
+  static const _requestTimeout = Duration(seconds: 12);
+
+  /// LRU cache: text+voice+prosody hash → MP3 bytes.
   final Map<String, Uint8List> _audioCache = {};
-  static const int _maxCacheEntries = 20;
+  static const int _maxCacheEntries = 24;
 
   /// Edge TTS is always configured (backend handles auth).
   bool get isConfigured => true;
+
+  /// Map [EmotionTag] to expressive prosody (`rate` and `pitch`) so the
+  /// neural voice shifts warmth, energy, and urgency like a human assistant.
+  static ({String rate, String pitch}) prosodyForEmotion(EmotionTag emotion) {
+    switch (emotion) {
+      case EmotionTag.reassurance:
+        return (rate: '-4%', pitch: '+4Hz');
+      case EmotionTag.warning:
+        return (rate: '-2%', pitch: '-1Hz');
+      case EmotionTag.urgent:
+        return (rate: '+6%', pitch: '+3Hz');
+      case EmotionTag.neutral:
+        return (rate: '+2%', pitch: '+2Hz');
+    }
+  }
+
+  /// Pre-warm TCP/TLS connection to the backend TTS endpoint.
+  Future<void> warmUp() async {
+    try {
+      await _httpClient
+          .head(Uri.parse('${ApiConfig.baseUrl}/tts/voices'))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
 
   // ══════════════════════════════════════════════════════
   //  SYNTHESIZE
@@ -58,8 +87,9 @@ class EdgeTtsService {
   Future<Uint8List> synthesize(
     String text, {
     String? voiceName,
-    String rate = '+0%',
-    String pitch = '-2Hz',
+    EmotionTag emotion = EmotionTag.neutral,
+    String? rate,
+    String? pitch,
     String volume = '+0%',
   }) async {
     if (text.trim().isEmpty) {
@@ -70,9 +100,12 @@ class EdgeTtsService {
     }
 
     final voice = voiceName ?? 'hi-IN-SwaraNeural';
+    final prosody = prosodyForEmotion(emotion);
+    final resolvedRate = rate ?? prosody.rate;
+    final resolvedPitch = pitch ?? prosody.pitch;
 
     // ── Check cache ──
-    final cacheKey = '${text.trim().toLowerCase()}_$voice';
+    final cacheKey = '${text.trim().toLowerCase()}_${voice}_${resolvedRate}_$resolvedPitch';
     if (_audioCache.containsKey(cacheKey)) {
       AppLogger.info(
         LogCategory.lifecycle,
@@ -95,11 +128,16 @@ class EdgeTtsService {
     final stopwatch = Stopwatch()..start();
 
     try {
-      final response = await http
+      final response = await _httpClient
           .post(
             Uri.parse('${ApiConfig.baseUrl}/tts/synthesize'),
             headers: {'Content-Type': 'application/json'},
-            body: '{"text":"${_escapeJson(cleanedText)}","voice":"$voice","rate":"$rate","pitch":"$pitch"}',
+            body: jsonEncode({
+              'text': cleanedText,
+              'voice': voice,
+              'rate': resolvedRate,
+              'pitch': resolvedPitch,
+            }),
           )
           .timeout(_requestTimeout);
 
@@ -144,19 +182,6 @@ class EdgeTtsService {
         'Network error: $e',
       );
     }
-  }
-
-  // ══════════════════════════════════════════════════════
-  //  HELPERS
-  // ══════════════════════════════════════════════════════
-
-  String _escapeJson(String text) {
-    return text
-        .replaceAll('\\', '\\\\')
-        .replaceAll('"', '\\"')
-        .replaceAll('\n', '\\n')
-        .replaceAll('\r', '\\r')
-        .replaceAll('\t', '\\t');
   }
 
   // ══════════════════════════════════════════════════════

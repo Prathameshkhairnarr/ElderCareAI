@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import './index.css';
 
-const API_BASE_URL = 'https://eldercareai-1.onrender.com'; // Pointing to Render Backend
+const API_BASE_URL = 'https://eldercare-veda.duckdns.org'; // AWS backend (HTTPS)
 
 function App() {
   const [token, setToken] = useState(localStorage.getItem('guardian_token'));
@@ -603,7 +603,7 @@ function App() {
           <div className="stat-card" style={{ width: '400px', padding: '30px' }}>
             <h2 style={{ marginBottom: '20px' }}>Link New Profile</h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '14px', marginBottom: '20px' }}>
-              Enter the phone number of the elder/child you want to monitor. They must have an account on the ElderCareAI mobile app first.
+              Enter the phone number of the elder you want to monitor. They must have an account on the ElderCareAI mobile app first.
             </p>
             
             {addProfileError && <div style={{ color: 'var(--danger)', marginBottom: '15px', fontSize: '14px' }}>{addProfileError}</div>}
