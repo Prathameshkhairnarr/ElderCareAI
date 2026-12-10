@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import '../../widgets/dashboard_profile_avatar.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_colors.dart';
@@ -7,12 +9,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/auth_service.dart';
 import '../../services/settings_service.dart';
+import '../../services/shake_detector_service.dart';
 import '../../services/health_profile_service.dart';
 import '../../services/api_service.dart';
 import '../../widgets/page_transition.dart';
 import '../login_screen.dart';
 import '../health_profile_view_screen.dart';
 import '../settings/contacts_screen.dart';
+import '../guardian_access_screen.dart';
 
 // ═══════════════════════════════════════════════════════════════
 //  PROFILE SCREEN — Central hub for user profile & app settings
@@ -33,6 +37,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _imagePicker = ImagePicker();
 
   String? _profileImagePath;
+  int _photoEpoch = 0;
 
   @override
   void initState() {
@@ -54,6 +59,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadProfileImage() async {
+    final epoch = ++_photoEpoch;
     final prefs = await SharedPreferences.getInstance();
     String? userPhone = _auth.currentUser?.phone;
 
@@ -77,7 +83,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     // 2. Try downloading from cloud in background
     try {
       final cloudPhoto = await _api.getProfilePhoto();
-      if (cloudPhoto != null && mounted) {
+      if (cloudPhoto != null && mounted && epoch == _photoEpoch) {
         // Decode base64 and save to local file
         final bytes = base64Decode(cloudPhoto);
         final dir = await Directory.systemTemp.createTemp('profile_');
@@ -99,6 +105,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _saveProfileImage(String path) async {
+    ++_photoEpoch;
     final prefs = await SharedPreferences.getInstance();
     String? userPhone = _auth.currentUser?.phone;
 
@@ -112,7 +119,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
 
     if (userPhone != null && userPhone.isNotEmpty) {
-      await prefs.setString('profile_image_$userPhone', path);
+      final dir = await getApplicationDocumentsDirectory();
+      final copy = await File(path).copy(
+        '${dir.path}/profile_${userPhone}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+      await prefs.setString('profile_image_$userPhone', copy.path);
+      profilePhotoRevision.value++;
     }
   }
 
@@ -868,11 +880,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            Icons.lock_rounded,
-                            color: cs.primary,
-                            size: 24,
-                          ),
+                          Icon(Icons.lock_rounded, color: cs.primary, size: 24),
                           const SizedBox(width: 8),
                           const Text(
                             'Change PIN',
@@ -1106,6 +1114,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
           children: [
             // ── Profile Header ──
             _buildProfileHeader(user, cs),
+            if (_auth.currentUser?.role == UserRole.elder)
+              ListTile(
+                leading: const Icon(Icons.verified_user_outlined),
+                title: const Text('Guardian access'),
+                subtitle: const Text('Approve requests and manage sharing'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const GuardianAccessScreen(),
+                  ),
+                ),
+              ),
             const SizedBox(height: 16),
 
             // ── Profile Completeness Banner ──
@@ -1212,17 +1233,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
               cs: cs,
               onChanged: (v) => _settings.toggleVoiceFeedback(v),
             ),
-            _buildToggleTile(
-              icon: Icons.vibration_rounded,
-              title: 'Shake to SOS',
-              subtitle: 'Shake phone vigorously to trigger SOS',
-              value: _settings.shakeSosEnabled,
-              color: cs.primary,
-              cs: cs,
-              onChanged: (v) => _settings.toggleShakeSos(v),
-            ),
+            if (user?.role == UserRole.elder)
+              _buildToggleTile(
+                icon: Icons.vibration_rounded,
+                title: 'Shake to SOS',
+                subtitle:
+                    'Four strong shakes · 10 seconds to cancel · App must be open',
+                value: _settings.shakeSosEnabled,
+                color: cs.primary,
+                cs: cs,
+                onChanged: (v) => _settings.toggleShakeSos(v),
+              ),
             const SizedBox(height: 24),
 
+            if (user?.role == UserRole.elder)
+              ListTile(
+                leading: const Icon(Icons.science_outlined),
+                title: const Text('Practise SOS countdown'),
+                subtitle: const Text(
+                  'No messages sent. Motion does not diagnose illness.',
+                ),
+                onTap: () => ShakeDetectorService().countdown.start(test: true),
+              ),
             // ── ABOUT ──
             _buildSectionTitle('About', cs),
             const SizedBox(height: 10),
@@ -1451,10 +1483,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 5),
                   Text(
                     _formatPhone(user?.phone),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: c.textSecondary,
-                    ),
+                    style: TextStyle(fontSize: 14, color: c.textSecondary),
                   ),
                   if (hasCity) ...[
                     const SizedBox(height: 3),
@@ -1624,7 +1653,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   color: Colors.black.withValues(alpha: 0.03),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
-                )
+                ),
               ]
             : null,
       ),
@@ -1692,9 +1721,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: isSelected
-                ? cs.primary
-                : cs.outline.withValues(alpha: 0.15),
+            color: isSelected ? cs.primary : cs.outline.withValues(alpha: 0.15),
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -1741,7 +1768,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   color: Colors.black.withValues(alpha: 0.03),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
-                )
+                ),
               ]
             : null,
       ),
@@ -1750,11 +1777,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.text_fields_rounded,
-                color: cs.primary,
-                size: 22,
-              ),
+              Icon(Icons.text_fields_rounded, color: cs.primary, size: 22),
               const SizedBox(width: 12),
               const Expanded(
                 child: Column(
@@ -1868,7 +1891,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   color: Colors.black.withValues(alpha: 0.03),
                   blurRadius: 10,
                   offset: const Offset(0, 4),
-                )
+                ),
               ]
             : null,
       ),
@@ -1932,7 +1955,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       color: Colors.black.withValues(alpha: 0.03),
                       blurRadius: 10,
                       offset: const Offset(0, 4),
-                    )
+                    ),
                   ]
                 : null,
           ),
@@ -1973,6 +1996,4 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
   }
-
 }
-

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../widgets/veda_voice_panel.dart';
 import '../voice/voice_controller.dart';
 import '../voice/medical_response_parser.dart';
 import '../models/medication.dart';
@@ -23,6 +24,8 @@ class AiDoctorScreen extends StatefulWidget {
 class _AiDoctorScreenState extends State<AiDoctorScreen>
     with WidgetsBindingObserver {
   final VoiceController _voice = VoiceController();
+  bool _routeIsCurrent = false;
+  bool _tabIsListening = false;
 
   /// Parsed medical response shown in the inline card (null = no card).
   MedicalResponse? _lastMedicalResponse;
@@ -32,24 +35,30 @@ class _AiDoctorScreenState extends State<AiDoctorScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _voice.addListener(_onVoiceUpdate);
-    // Start wake word only if tab is currently visible
-    if (widget.isVisible) {
-      _voice.startWakeWordDetection();
-    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    _syncWakeWord();
   }
 
   @override
   void didUpdateWidget(covariant AiDoctorScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isVisible != widget.isVisible) {
-      if (widget.isVisible) {
-        // Tab became visible — restart wake word
-        _voice.startWakeWordDetection();
-      } else {
-        // Tab became hidden — force stop EVERYTHING
-        _voice.stopWakeWordDetection();
-        _voice.forceReset();
-      }
+    if (oldWidget.isVisible != widget.isVisible) _syncWakeWord();
+  }
+
+  void _syncWakeWord() {
+    final shouldListen = widget.isVisible && _routeIsCurrent;
+    if (_tabIsListening == shouldListen) return;
+    _tabIsListening = shouldListen;
+    if (shouldListen) {
+      _voice.startWakeWordDetection();
+    } else {
+      _voice.stopWakeWordDetection();
+      _voice.forceReset();
     }
   }
 
@@ -60,11 +69,11 @@ class _AiDoctorScreenState extends State<AiDoctorScreen>
         state == AppLifecycleState.detached) {
       // App going to background or screen off — stop wake word mic to save battery
       _voice.stopWakeWordDetection();
-      // Only reset if completely idle, DO NOT cut off active conversations or speech
-      if (_voice.isIdle) {
+      // Release active microphone capture when the app leaves the screen.
+      if (_voice.isIdle || _voice.isListening) {
         _voice.forceReset();
       }
-    } else if (state == AppLifecycleState.resumed && widget.isVisible) {
+    } else if (state == AppLifecycleState.resumed && _tabIsListening) {
       // App came back — restart wake word
       _voice.startWakeWordDetection();
     }
@@ -123,13 +132,16 @@ class _AiDoctorScreenState extends State<AiDoctorScreen>
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 400),
               transitionBuilder: (child, animation) => SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, -0.2),
-                  end: Offset.zero,
-                ).animate(CurvedAnimation(
-                  parent: animation,
-                  curve: Curves.easeOutCubic,
-                )),
+                position:
+                    Tween<Offset>(
+                      begin: const Offset(0, -0.2),
+                      end: Offset.zero,
+                    ).animate(
+                      CurvedAnimation(
+                        parent: animation,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ),
                 child: FadeTransition(opacity: animation, child: child),
               ),
               child: _lastMedicalResponse != null
@@ -177,10 +189,7 @@ class _MedicalResponseCard extends StatelessWidget {
   final MedicalResponse response;
   final VoidCallback onDismiss;
 
-  const _MedicalResponseCard({
-    required this.response,
-    required this.onDismiss,
-  });
+  const _MedicalResponseCard({required this.response, required this.onDismiss});
 
   @override
   Widget build(BuildContext context) {
@@ -196,15 +205,18 @@ class _MedicalResponseCard extends StatelessWidget {
             color: cs.surface,
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
-              color: response.isEmergency 
-                  ? const Color(0xFFEF5350).withOpacity(0.4) 
+              color: response.isEmergency
+                  ? const Color(0xFFEF5350).withOpacity(0.4)
                   : cs.primary.withOpacity(0.2),
               width: 1.5,
             ),
             boxShadow: [
               BoxShadow(
-                color: (response.isEmergency ? const Color(0xFFEF5350) : cs.primary)
-                    .withOpacity(0.08),
+                color:
+                    (response.isEmergency
+                            ? const Color(0xFFEF5350)
+                            : cs.primary)
+                        .withOpacity(0.08),
                 blurRadius: 24,
                 offset: const Offset(0, 8),
               ),
@@ -219,13 +231,20 @@ class _MedicalResponseCard extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: (response.isEmergency ? const Color(0xFFEF5350) : cs.primary)
-                          .withOpacity(0.15),
+                      color:
+                          (response.isEmergency
+                                  ? const Color(0xFFEF5350)
+                                  : cs.primary)
+                              .withOpacity(0.15),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      response.isEmergency ? Icons.warning_rounded : Icons.health_and_safety_rounded,
-                      color: response.isEmergency ? const Color(0xFFEF5350) : cs.primary,
+                      response.isEmergency
+                          ? Icons.warning_rounded
+                          : Icons.health_and_safety_rounded,
+                      color: response.isEmergency
+                          ? const Color(0xFFEF5350)
+                          : cs.primary,
                       size: 24,
                     ),
                   ),
@@ -246,7 +265,11 @@ class _MedicalResponseCard extends StatelessWidget {
 
               // ── Body ──
               if (response.condition.isNotEmpty) ...[
-                _buildSectionLabel(context, 'POSSIBLE CONDITION', Icons.search_rounded),
+                _buildSectionLabel(
+                  context,
+                  'POSSIBLE CONDITION',
+                  Icons.search_rounded,
+                ),
                 const SizedBox(height: 6),
                 Text(
                   response.condition,
@@ -260,7 +283,11 @@ class _MedicalResponseCard extends StatelessWidget {
               ],
 
               if (response.explanation.isNotEmpty) ...[
-                _buildSectionLabel(context, 'EXPLANATION', Icons.info_outline_rounded),
+                _buildSectionLabel(
+                  context,
+                  'EXPLANATION',
+                  Icons.info_outline_rounded,
+                ),
                 const SizedBox(height: 6),
                 Text(
                   response.explanation,
@@ -274,14 +301,21 @@ class _MedicalResponseCard extends StatelessWidget {
               ],
 
               if (response.symptoms.isNotEmpty) ...[
-                _buildSectionLabel(context, 'MATCHING SYMPTOMS', Icons.list_alt_rounded),
+                _buildSectionLabel(
+                  context,
+                  'MATCHING SYMPTOMS',
+                  Icons.list_alt_rounded,
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: response.symptoms.map((symptom) {
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: cs.surface,
                         borderRadius: BorderRadius.circular(12),
@@ -302,7 +336,11 @@ class _MedicalResponseCard extends StatelessWidget {
               ],
 
               if (response.care.isNotEmpty) ...[
-                _buildSectionLabel(context, 'SUGGESTED CARE', Icons.healing_rounded),
+                _buildSectionLabel(
+                  context,
+                  'SUGGESTED CARE',
+                  Icons.healing_rounded,
+                ),
                 const SizedBox(height: 6),
                 Container(
                   width: double.infinity,
@@ -326,20 +364,30 @@ class _MedicalResponseCard extends StatelessWidget {
 
               if (response.doctorWarning.isNotEmpty) ...[
                 _buildSectionLabel(
-                  context, 
-                  'DOCTOR WARNING', 
+                  context,
+                  'DOCTOR WARNING',
                   Icons.warning_amber_rounded,
-                  color: response.isEmergency ? const Color(0xFFEF5350) : Colors.orange.shade700,
+                  color: response.isEmergency
+                      ? const Color(0xFFEF5350)
+                      : Colors.orange.shade700,
                 ),
                 const SizedBox(height: 6),
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: (response.isEmergency ? const Color(0xFFEF5350) : Colors.orange).withOpacity(0.1),
+                    color:
+                        (response.isEmergency
+                                ? const Color(0xFFEF5350)
+                                : Colors.orange)
+                            .withOpacity(0.1),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: (response.isEmergency ? const Color(0xFFEF5350) : Colors.orange).withOpacity(0.3)
+                      color:
+                          (response.isEmergency
+                                  ? const Color(0xFFEF5350)
+                                  : Colors.orange)
+                              .withOpacity(0.3),
                     ),
                   ),
                   child: Text(
@@ -347,7 +395,9 @@ class _MedicalResponseCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: response.isEmergency ? const Color(0xFFE53935) : Colors.orange.shade800,
+                      color: response.isEmergency
+                          ? const Color(0xFFE53935)
+                          : Colors.orange.shade800,
                     ),
                   ),
                 ),
@@ -373,7 +423,12 @@ class _MedicalResponseCard extends StatelessWidget {
     );
   }
 
-  Widget _buildSectionLabel(BuildContext context, String title, IconData icon, {Color? color}) {
+  Widget _buildSectionLabel(
+    BuildContext context,
+    String title,
+    IconData icon, {
+    Color? color,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final finalColor = color ?? cs.onSurface.withOpacity(0.5);
     return Row(
@@ -485,39 +540,39 @@ class _VoiceAssistantCardState extends State<_VoiceAssistantCard>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: cs.outline.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(2),
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: cs.outline.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            if (_vc.transcript.isNotEmpty) ...[
-              _sheetLabel(Icons.person_rounded, 'You said', cs),
-              const SizedBox(height: 6),
-              _sheetBubble(_vc.transcript, cs.surface, cs.onSurface, null),
-              const SizedBox(height: 16),
-            ],
-            if (_vc.response.isNotEmpty) ...[
-              _sheetLabel(
-                Icons.smart_toy_rounded,
-                'AI Doctor',
-                cs,
-                iconColor: cs.primary,
-              ),
-              const SizedBox(height: 6),
-              _sheetBubble(
-                _vc.response,
-                cs.primary.withValues(alpha: 0.08),
-                cs.onSurface,
-                cs.primary.withValues(alpha: 0.15),
-              ),
-            ],
-            const SizedBox(height: 12),
+                const SizedBox(height: 16),
+                if (_vc.transcript.isNotEmpty) ...[
+                  _sheetLabel(Icons.person_rounded, 'You said', cs),
+                  const SizedBox(height: 6),
+                  _sheetBubble(_vc.transcript, cs.surface, cs.onSurface, null),
+                  const SizedBox(height: 16),
+                ],
+                if (_vc.response.isNotEmpty) ...[
+                  _sheetLabel(
+                    Icons.smart_toy_rounded,
+                    'AI Doctor',
+                    cs,
+                    iconColor: cs.primary,
+                  ),
+                  const SizedBox(height: 6),
+                  _sheetBubble(
+                    _vc.response,
+                    cs.primary.withValues(alpha: 0.08),
+                    cs.onSurface,
+                    cs.primary.withValues(alpha: 0.15),
+                  ),
+                ],
+                const SizedBox(height: 12),
               ],
             ),
           ),
@@ -580,202 +635,37 @@ class _VoiceAssistantCardState extends State<_VoiceAssistantCard>
       case VoiceState.listening:
         return ('Listening…', const Color(0xFFEF5350), Icons.mic_rounded);
       case VoiceState.processing:
-        if (_vc.isPreparingVoice) {
-          return ('Preparing voice…', const Color(0xFF26A69A), Icons.graphic_eq_rounded);
-        }
         return ('Thinking…', const Color(0xFF7C4DFF), Icons.psychology_rounded);
       case VoiceState.speaking:
         return ('Speaking…', const Color(0xFF26A69A), Icons.volume_up_rounded);
       case VoiceState.error:
         return ('Error', Colors.redAccent, Icons.error_outline_rounded);
       case VoiceState.idle:
-        return ('Tap to speak', Theme.of(context).colorScheme.primary, Icons.mic_rounded);
+        return (
+          'Tap to speak',
+          Theme.of(context).colorScheme.primary,
+          Icons.mic_rounded,
+        );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final (statusText, statusColor, _) = _statusInfo;
-
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 600),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, 30 * (1 - value)),
-          child: child,
-        ),
-      ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 24),
-        decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? statusColor.withValues(alpha: 0.05)
-              : cs.surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Theme.of(context).brightness == Brightness.light
-              ? Border.all(
-                  color: statusColor.withValues(alpha: 0.25),
-                  width: 1.5,
-                )
-              : null,
-          boxShadow: Theme.of(context).brightness == Brightness.light
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.04),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  )
-                ]
-              : null,
-        ),
-        child: Column(
-          children: [
-            // Title
-            Text(
-              'Talk to AI Doctor',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: cs.onSurface,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Ask about health, medications, or symptoms',
-              style: TextStyle(
-                fontSize: 14,
-                color: cs.onSurface.withValues(alpha: 0.6),
-              ),
-            ),
-            const SizedBox(height: 28),
-
-            // Mic button with pulse — supports long-press for conversation
-            AnimatedBuilder(
-              animation: _pulseCtrl,
-              builder: (context, child) {
-                final scale = _vc.isListening || _vc.isConversationActive
-                    ? 1.0 + (_pulseCtrl.value * 0.10)
-                    : 1.0;
-                return Transform.scale(
-                  scale: scale,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color:
-                              (_vc.isConversationActive
-                                      ? Colors.green
-                                      : statusColor)
-                                  .withValues(alpha: 0.35),
-                          blurRadius:
-                              _vc.isListening || _vc.isConversationActive
-                              ? 24
-                              : 12,
-                          spreadRadius:
-                              _vc.isListening || _vc.isConversationActive
-                              ? 6
-                              : 0,
-                        ),
-                      ],
-                    ),
-                    child: Material(
-                      shape: const CircleBorder(),
-                      color: _vc.isConversationActive
-                          ? Colors.green
-                          : statusColor,
-                      elevation: 4,
-                      child: InkWell(
-                        onTap: _onMicTap,
-                        onLongPress: _onMicLongPress,
-                        onDoubleTap: () => _vc.forceReset(),
-                        customBorder: const CircleBorder(),
-                        splashColor: Colors.white24,
-                        child: SizedBox(
-                          width: 88,
-                          height: 88,
-                          child: Center(
-                            child: _vc.isProcessing
-                                ? const SizedBox(
-                                    width: 30,
-                                    height: 30,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 3,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : Icon(
-                                    _vc.isListening
-                                        ? Icons.stop_rounded
-                                        : (_vc.isConversationActive
-                                              ? Icons.chat_rounded
-                                              : Icons.mic_rounded),
-                                    size: 38,
-                                    color: Colors.white,
-                                  ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 18),
-
-            // Status chip
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              child: Container(
-                key: ValueKey('$statusText-${_vc.isConversationActive}'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: (_vc.isConversationActive ? Colors.green : statusColor)
-                      .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color:
-                        (_vc.isConversationActive ? Colors.green : statusColor)
-                            .withValues(alpha: 0.25),
-                  ),
-                ),
-                child: Text(
-                  _vc.isConversationActive && _vc.state == VoiceState.idle
-                      ? '🟢 Conversation Active'
-                      : statusText,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: _vc.isConversationActive
-                        ? Colors.green
-                        : statusColor,
-                  ),
-                ),
-              ),
-            ),
-
-            // Hint text
-            if (!_vc.isConversationActive && _vc.state == VoiceState.idle)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  'Long-press mic for conversation mode',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: cs.onSurface.withValues(alpha: 0.4),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+    final (text, color, _) = _statusInfo;
+    return VedaVoicePanel(
+      title: 'Talk to AI Doctor',
+      description: 'Ask about health, medications, or symptoms',
+      statusText: text,
+      statusColor: color,
+      pulse: _pulseCtrl,
+      listening: _vc.isListening,
+      processing: _vc.isProcessing,
+      conversation: _vc.isConversationActive,
+      idle: _vc.state == VoiceState.idle,
+      onTap: _onMicTap,
+      onLongPress: _onMicLongPress,
+      onDoubleTap: () => _vc.forceReset(),
+      hint: 'Long-press mic for conversation mode',
     );
   }
 }
@@ -789,7 +679,8 @@ class _MedicationReminderCard extends StatefulWidget {
   const _MedicationReminderCard({this.isVisible = true});
 
   @override
-  State<_MedicationReminderCard> createState() => _MedicationReminderCardState();
+  State<_MedicationReminderCard> createState() =>
+      _MedicationReminderCardState();
 }
 
 class _MedicationReminderCardState extends State<_MedicationReminderCard> {
@@ -917,23 +808,31 @@ class _MedicationReminderCardState extends State<_MedicationReminderCard> {
             const SizedBox(height: 18),
 
             if (_loading)
-              const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()))
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(20),
+                  child: CircularProgressIndicator(),
+                ),
+              )
             else if (_medications.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 20),
                 child: Center(
                   child: Text(
                     'No active medications tracking.',
-                    style: TextStyle(color: cs.onSurface.withValues(alpha: 0.5)),
+                    style: TextStyle(
+                      color: cs.onSurface.withValues(alpha: 0.5),
+                    ),
                   ),
                 ),
               )
             else
               // Medication list
               ..._medications.map((med) {
-                final dosage = '${med.dosageValue != null ? med.dosageValue.toString() : ""} ${med.dosageUnit ?? ""}';
+                final dosage =
+                    '${med.dosageValue != null ? med.dosageValue.toString() : ""} ${med.dosageUnit ?? ""}';
                 final time = med.timeOfDay ?? '${med.frequencyPerDay}x / day';
-                
+
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Container(
@@ -947,8 +846,12 @@ class _MedicationReminderCardState extends State<_MedicationReminderCard> {
                           : cs.surface.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(16),
                       border: Theme.of(context).brightness == Brightness.light
-                          ? Border.all(color: accentColor.withValues(alpha: 0.12))
-                          : Border.all(color: accentColor.withValues(alpha: 0.05)),
+                          ? Border.all(
+                              color: accentColor.withValues(alpha: 0.12),
+                            )
+                          : Border.all(
+                              color: accentColor.withValues(alpha: 0.05),
+                            ),
                     ),
                     child: Row(
                       children: [
@@ -968,7 +871,9 @@ class _MedicationReminderCardState extends State<_MedicationReminderCard> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                dosage.trim().isNotEmpty ? dosage.trim() : 'As prescribed',
+                                dosage.trim().isNotEmpty
+                                    ? dosage.trim()
+                                    : 'As prescribed',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: cs.onSurface.withValues(alpha: 0.5),
@@ -1055,11 +960,11 @@ class _HealthCheckCardState extends State<_HealthCheckCard> {
     // ONLY read from GoogleFitService cache — single source of truth
     // HealthMonitorScreen is the ONLY writer to this cache
     // This widget auto-rebuilds when cache changes via ChangeNotifier
-    final heartRate = _googleFit.cachedHeartRate > 0 
-        ? _googleFit.cachedHeartRate.toInt().toString() 
+    final heartRate = _googleFit.cachedHeartRate > 0
+        ? _googleFit.cachedHeartRate.toInt().toString()
         : '--';
-    final bloodPressure = _googleFit.cachedBloodPressure != null 
-        ? _googleFit.cachedBloodPressure!.toInt().toString() 
+    final bloodPressure = _googleFit.cachedBloodPressure != null
+        ? _googleFit.cachedBloodPressure!.toInt().toString()
         : '--';
     final healthScore = _googleFit.cachedHealthScore;
 
@@ -1155,10 +1060,10 @@ class _HealthCheckCardState extends State<_HealthCheckCard> {
 
             // Metric tiles — read directly from cache, no loading state
             Row(
-                    children: metrics
-                        .map((m) => Expanded(child: _buildMetricTile(m, cs)))
-                        .toList(),
-                  ),
+              children: metrics
+                  .map((m) => Expanded(child: _buildMetricTile(m, cs)))
+                  .toList(),
+            ),
           ],
         ),
       ),

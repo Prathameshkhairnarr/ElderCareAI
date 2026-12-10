@@ -27,10 +27,11 @@ enum VoiceState { idle, listening, processing, speaking, error }
 ///   Mic → STT → AI Brain → JSON action? → Execute & Speak confirmation
 ///                         → Plain text? → EmotionTagger → Emotion TTS → Speaker
 class VoiceController extends ChangeNotifier {
-  final SpeechService _stt = SpeechService();
+  final SpeechService _stt = SpeechService.instance;
   final VoiceEngine _voiceEngine = VoiceEngine();
   final AiBrainService _ai = AiBrainService.instance;
-  final WakeWordService _wakeWord = WakeWordService.instance;
+  late final WakeWordService _wakeWord = WakeWordService(_stt);
+  bool _wakeWordEnabled = false;
 
   VoiceState _state = VoiceState.idle;
   String _transcript = '';
@@ -41,7 +42,6 @@ class VoiceController extends ChangeNotifier {
   bool _busy = false; // guard against rapid taps
   bool _processingInProgress =
       false; // guard against duplicate transcript processing
-  bool _preparingVoice = false; // true after AI text arrives, before audio starts
 
   /// Monotonic counter incremented whenever the user stops/ends/resets voice.
   /// Any in-flight AI or TTS work checks this epoch and aborts if stale.
@@ -59,13 +59,6 @@ class VoiceController extends ChangeNotifier {
     'mat bolo', 'chup karo', 'band karo na', 'haan theek hai',
     'ok ok', 'okay', 'thik hai', 'accha theek hai', 'nahi',
     'nahi chahiye', 'mat batao', 'jaane do',
-  ];
-
-  // ── Wake word phrases to strip from input ──
-  static const _wakeWordPrefixes = [
-    'hey veda', 'hello veda', 'wassup veda', 'whats up veda',
-    'what\'s up veda', 'yo veda', 'hey wada', 'hey vada',
-    'hello wada', 'hello vada', 'yo wada', 'yo vada',
   ];
 
   // ── Emergency detection state ──
@@ -87,7 +80,6 @@ class VoiceController extends ChangeNotifier {
   bool get isIdle => _state == VoiceState.idle;
   bool get isListening => _state == VoiceState.listening;
   bool get isProcessing => _state == VoiceState.processing;
-  bool get isPreparingVoice => _preparingVoice;
   bool get isSpeaking => _state == VoiceState.speaking;
   bool get hasError => _state == VoiceState.error;
 
@@ -140,25 +132,31 @@ class VoiceController extends ChangeNotifier {
     _greetingSpoken = true;
 
     final epoch = _turnEpoch;
+    await _wakeWord.stop();
     final ready = await _ensureInit();
     if (!ready || _disposed || epoch != _turnEpoch) return;
 
     const greeting =
         'नमस्ते! मैं वेदा हूँ। बताइए, आज आपकी तबीयत कैसी है? मैं क्या मदद कर सकती हूँ?';
     _response = greeting;
-    _setState(VoiceState.speaking);
+    _setState(VoiceState.processing);
 
     try {
       await _voiceEngine.speakWithEmotion(
         greeting,
         'hi-IN',
         EmotionTag.reassurance,
+        onPlaybackStarted: () {
+          if (!_disposed && epoch == _turnEpoch) {
+            _setState(VoiceState.speaking);
+          }
+        },
       );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Greeting error: $e');
     }
 
-    if (!_disposed && epoch == _turnEpoch && _state == VoiceState.speaking) {
+    if (!_disposed && epoch == _turnEpoch && (isProcessing || isSpeaking)) {
       _setState(VoiceState.idle);
     }
   }
@@ -176,7 +174,6 @@ class VoiceController extends ChangeNotifier {
       switch (_state) {
         case VoiceState.idle:
         case VoiceState.error:
-          _pauseWakeWord();
           _isConversationActive = false; // Manual mic control — user taps when ready to speak
           await _startListening();
           break;
@@ -193,7 +190,6 @@ class VoiceController extends ChangeNotifier {
           AppLogger.info(LogCategory.lifecycle, '[VOICE] Tap during processing — force reset');
           _turnEpoch++;
           _processingInProgress = false;
-          _preparingVoice = false;
           _isConversationActive = false;
           await _stt.cancel();
           await _voiceEngine.stop();
@@ -222,7 +218,6 @@ class VoiceController extends ChangeNotifier {
     _turnEpoch++;
     _isConversationActive = false;
     _processingInProgress = false;
-    _preparingVoice = false;
     _busy = false;
     _stt.cancel();
     _voiceEngine.stop();
@@ -235,8 +230,10 @@ class VoiceController extends ChangeNotifier {
 
   // ── Listen ──
   Future<void> _startListening() async {
+    final epoch = _turnEpoch;
+    await _wakeWord.stop();
     final ready = await _ensureInit();
-    if (!ready) return;
+    if (!ready || _disposed || epoch != _turnEpoch) return;
 
     _transcript = '';
     _response = '';
@@ -264,6 +261,7 @@ class VoiceController extends ChangeNotifier {
         );
         _transcript = '';
         _response = '';
+        _isConversationActive = false;
         if (!_disposed && _state == VoiceState.listening) {
           _setState(VoiceState.idle);
         }
@@ -274,6 +272,10 @@ class VoiceController extends ChangeNotifier {
 
   Future<void> _stopListening() async {
     _isConversationActive = false;
+    if (_stt.isStreamingCommand) {
+      await _stt.stopListening();
+      return;
+    }
     final pending = _transcript.trim();
     if (pending.isNotEmpty) {
       await _stt.stopListening();
@@ -313,12 +315,11 @@ class VoiceController extends ChangeNotifier {
       await _voiceEngine.stop();
       _response = '';
       _setState(VoiceState.idle);
-      _resumeWakeWord();
       return;
     }
 
     // ── Strip wake word prefix ("hey veda mujhe bukhar hai" → "mujhe bukhar hai") ──
-    text = _stripWakeWordPrefix(text);
+    text = WakeWordService.commandAfterGreeting(text) ?? text;
     if (text.isEmpty) {
       // User only said the wake word — just start listening for the real query
       await _startListening();
@@ -512,16 +513,12 @@ class VoiceController extends ChangeNotifier {
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
     if (_disposed || activeEpoch != _turnEpoch) return;
-    _preparingVoice = true;
-    notifyListeners();
     try {
-      // Keep UI out of "Thinking..." once reply text is ready; switch to Speaking on playback.
       await _voiceEngine.speakWithEmotion(
         text,
         locale,
         emotion,
         onPlaybackStarted: () {
-          _preparingVoice = false;
           if (!_disposed && activeEpoch == _turnEpoch) {
             _setState(VoiceState.speaking);
           }
@@ -529,8 +526,6 @@ class VoiceController extends ChangeNotifier {
       );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
-    } finally {
-      _preparingVoice = false;
     }
     // After speaking: auto-relisten or idle
     await _afterSpeaking(activeEpoch);
@@ -543,14 +538,11 @@ class VoiceController extends ChangeNotifier {
     // ── Ensure STT is stopped before speaking ──
     await _stt.cancel();
     if (_disposed || activeEpoch != _turnEpoch) return;
-    _preparingVoice = true;
-    notifyListeners();
     try {
       await _voiceEngine.speak(
         text,
         locale,
         onPlaybackStarted: () {
-          _preparingVoice = false;
           if (!_disposed && activeEpoch == _turnEpoch) {
             _setState(VoiceState.speaking);
           }
@@ -558,8 +550,6 @@ class VoiceController extends ChangeNotifier {
       );
     } catch (e) {
       AppLogger.error(LogCategory.lifecycle, '[VOICE] Speak error: $e');
-    } finally {
-      _preparingVoice = false;
     }
     // After speaking: auto-relisten or idle
     await _afterSpeaking(activeEpoch);
@@ -568,7 +558,9 @@ class VoiceController extends ChangeNotifier {
   /// Post-speaking handler: auto-relisten in conversation mode, else idle.
   Future<void> _afterSpeaking([int? epoch]) async {
     final activeEpoch = epoch ?? _turnEpoch;
-    if (_disposed || activeEpoch != _turnEpoch || _state != VoiceState.speaking) {
+    if (_disposed ||
+        activeEpoch != _turnEpoch ||
+        (!isProcessing && !isSpeaking)) {
       return;
     }
 
@@ -578,7 +570,7 @@ class VoiceController extends ChangeNotifier {
       if (!_disposed &&
           activeEpoch == _turnEpoch &&
           _isConversationActive &&
-          _state == VoiceState.speaking) {
+          (isProcessing || isSpeaking)) {
         AppLogger.info(
           LogCategory.lifecycle,
           '[VOICE] Auto-relisten (conversation mode)',
@@ -587,7 +579,6 @@ class VoiceController extends ChangeNotifier {
       }
     } else {
       _setState(VoiceState.idle);
-      _resumeWakeWord();
     }
   }
 
@@ -596,23 +587,19 @@ class VoiceController extends ChangeNotifier {
     await _voiceEngine.stop();
     _isConversationActive = false;
     _processingInProgress = false;
-    _preparingVoice = false;
     _setState(VoiceState.idle);
-    _resumeWakeWord();
   }
 
   /// Force reset — unstick the controller from any stuck state.
-  /// Does NOT resume wake word — caller must handle that separately.
   void forceReset() {
     AppLogger.warn(LogCategory.lifecycle, '[VOICE] Force reset triggered');
     _turnEpoch++;
     _busy = false;
     _processingInProgress = false;
-    _preparingVoice = false;
     _isConversationActive = false;
+    unawaited(_wakeWord.stop());
     _stt.cancel();
     _voiceEngine.stop();
-    // _wakeWord.stop();
     if (!_disposed) {
       _setState(VoiceState.idle);
     }
@@ -634,73 +621,36 @@ class VoiceController extends ChangeNotifier {
     return false;
   }
 
-  /// Strip wake word prefix AND any background chatter before the wake word
-  /// (e.g. "noise hey veda mujhe bukhar hai" → "mujhe bukhar hai").
-  String _stripWakeWordPrefix(String text) {
-    final lower = text.toLowerCase().trim();
-    for (final prefix in _wakeWordPrefixes) {
-      final idx = lower.indexOf(prefix);
-      if (idx != -1) {
-        final stripped = text.substring(idx + prefix.length).trim();
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[VEDA_TRACE] 1. WAKE_HANDOFF | phrase="$prefix" | user_speech="$stripped"',
-        );
-        return stripped;
-      }
-    }
-    return text;
+  void startWakeWordDetection() {
+    _wakeWordEnabled = true;
+    _resumeWakeWord();
   }
 
-  // ══════════════════════════════════════════════
-  //  WAKE WORD INTEGRATION
-  // ══════════════════════════════════════════════
-
-  Future<void> startWakeWordDetection() async {
-    _wakeWord.onWakeWordDetected = (String text) async {
-      if (_disposed || _state != VoiceState.idle) return;
-      final stripped = _stripWakeWordPrefix(text);
-      if (stripped.trim().isNotEmpty) {
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[VOICE] Wake word + command detected: "$stripped"',
-        );
-        _transcript = stripped;
-        notifyListeners();
-        _processTranscript(stripped);
-      } else {
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[VOICE] Wake word detected — opening mic',
-        );
-        await Future.delayed(const Duration(milliseconds: 200));
-        if (!_disposed && _state == VoiceState.idle) {
-          await _startListening();
-        }
-      }
-    };
-    await _wakeWord.start();
-  }
-
-  /// Stop wake word detection.
   void stopWakeWordDetection() {
-    _wakeWord.stop();
-  }
-
-  void _pauseWakeWord() {
-    _wakeWord.stop();
+    _wakeWordEnabled = false;
+    unawaited(_wakeWord.stop());
   }
 
   void _resumeWakeWord() {
-    if (!_disposed && !_isConversationActive && _state == VoiceState.idle) {
-      _wakeWord.resume();
+    if (!_wakeWordEnabled || _disposed || _isConversationActive || !isIdle) {
+      return;
     }
+    _wakeWord.start((command) {
+      if (!_wakeWordEnabled || _disposed || !isIdle) return;
+      if (command.isEmpty) {
+        unawaited(_startListening());
+      } else {
+        _transcript = command;
+        _processTranscript(command);
+      }
+    });
   }
 
   // ── State helpers ──
   void _setState(VoiceState newState) {
     _state = newState;
     notifyListeners();
+    if (newState == VoiceState.idle) _resumeWakeWord();
   }
 
   void _setError(String msg) {
@@ -709,7 +659,7 @@ class VoiceController extends ChangeNotifier {
 
     // Auto-clear error after 5 seconds
     Future.delayed(const Duration(seconds: 5), () {
-      if (_state == VoiceState.error) {
+      if (!_disposed && _state == VoiceState.error) {
         _setState(VoiceState.idle);
       }
     });
@@ -718,6 +668,7 @@ class VoiceController extends ChangeNotifier {
   /// Reset to idle state.
   void reset() {
     _turnEpoch++;
+    unawaited(_wakeWord.stop());
     _stt.cancel();
     _voiceEngine.stop();
     _transcript = '';
@@ -725,7 +676,6 @@ class VoiceController extends ChangeNotifier {
     _errorMessage = '';
     _busy = false;
     _processingInProgress = false;
-    _preparingVoice = false;
     _isConversationActive = false;
     _ai.clearMemory();
     if (!_disposed) {
@@ -739,7 +689,7 @@ class VoiceController extends ChangeNotifier {
     _turnEpoch++;
     _isConversationActive = false;
     _processingInProgress = false;
-    _wakeWord.stop();
+    stopWakeWordDetection();
     _stt.dispose();
     _voiceEngine.dispose();
     super.dispose();

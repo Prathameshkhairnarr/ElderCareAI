@@ -234,6 +234,8 @@ app.include_router(alerts.router, prefix="", tags=["Alerts"])
 app.include_router(sos.router, prefix="", tags=["SOS"])  # /sos at root
 app.include_router(call_protection.router, prefix="/call", tags=["Call Protection"])
 app.include_router(guardian.router, prefix="", tags=["Guardian"])
+from routers import guardian_access
+app.include_router(guardian_access.router, tags=["Guardian access"])
 app.include_router(medication.router, prefix="", tags=["Medications"])
 app.include_router(tasks.router, prefix="", tags=["Tasks"])
 app.include_router(edge_tts_router)

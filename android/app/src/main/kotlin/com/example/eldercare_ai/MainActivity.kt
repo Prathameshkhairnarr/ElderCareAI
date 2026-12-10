@@ -19,9 +19,11 @@ class MainActivity: FlutterFragmentActivity() {
     private val SMS_CHANNEL = "com.eldercare/sms"
     private val BATTERY_CHANNEL = "eldercare/battery"
     private var customSiren: SirenPlayer? = null
+    private var wakeListener: VedaWakeListener? = null
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        wakeListener = VedaWakeListener(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
 
         // SMS channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SMS_CHANNEL).setMethodCallHandler {
@@ -124,6 +126,12 @@ class MainActivity: FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        wakeListener?.close()
+        wakeListener = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun getBatteryLevel(): Int {

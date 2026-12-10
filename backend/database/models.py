@@ -187,6 +187,19 @@ class HealthVital(Base):
     user = sqlalchemy_relationship("User", back_populates="health_vitals")
 
 
+class GuardianAccess(Base):
+    __tablename__ = "guardian_access"
+    __table_args__ = (UniqueConstraint("elder_id", "guardian_id"),)
+    id = Column(Integer, primary_key=True)
+    elder_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    guardian_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    nickname = Column(String(60), nullable=False, default="")
+    veda_approved = Column(Boolean, nullable=False, default=False)
+    veda_enabled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=_utcnow)
+
+
 class Guardian(Base):
     __tablename__ = "guardians"
 

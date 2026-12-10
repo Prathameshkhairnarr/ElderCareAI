@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsService extends ChangeNotifier {
@@ -12,6 +13,7 @@ class SettingsService extends ChangeNotifier {
   bool _notifications = true;
   double _fontScale = 1.0;
   bool _shakeSosEnabled = false;
+  int? _shakeOwner;
 
   // Voice alert category toggles
   bool _voiceAlertScam = true;
@@ -24,7 +26,8 @@ class SettingsService extends ChangeNotifier {
   bool get voiceFeedback => _voiceFeedback;
   bool get notifications => _notifications;
   double get fontScale => _fontScale;
-  bool get shakeSosEnabled => _shakeSosEnabled;
+  bool get shakeSosEnabled =>
+      _shakeSosEnabled && _shakeOwner == AuthService().currentUser?.id;
 
   // Voice alert category getters
   bool get voiceAlertScam => _voiceAlertScam;
@@ -59,6 +62,7 @@ class SettingsService extends ChangeNotifier {
     _notifications = prefs.getBool(_notifKey) ?? true;
     _fontScale = prefs.getDouble(_fontKey) ?? 1.0;
     _shakeSosEnabled = prefs.getBool(_shakeKey) ?? false;
+    _shakeOwner = prefs.getInt('shake_sos_owner');
 
     // Load voice alert category toggles
     _voiceAlertScam = prefs.getBool(_vaScamKey) ?? true;
@@ -100,9 +104,12 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> toggleShakeSos(bool value) async {
     _shakeSosEnabled = value;
+    _shakeOwner = AuthService().currentUser?.id;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_shakeKey, value);
+    if (_shakeOwner != null)
+      await prefs.setInt('shake_sos_owner', _shakeOwner!);
   }
 
   // Voice alert category toggles

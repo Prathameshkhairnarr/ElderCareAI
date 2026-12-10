@@ -21,6 +21,28 @@ class ApiService {
   ApiService._internal();
 
   static const _baseUrl = ApiConfig.baseUrl;
+  Future<dynamic> careRequest(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/care/$path');
+    final response = method == 'GET'
+        ? await _http.get(uri, headers: _headers)
+        : method == 'PATCH'
+        ? await _http.patch(uri, headers: _headers, body: jsonEncode(body))
+        : await _http.post(uri, headers: _headers, body: jsonEncode(body));
+    if (!response.isSuccess) {
+      String message = 'Care service unavailable. Please retry.';
+      try {
+        final detail = jsonDecode(response.body)['detail'];
+        if (detail is String) message = detail;
+      } catch (_) {}
+      throw Exception(message);
+    }
+    return jsonDecode(response.body);
+  }
+
   final _auth = AuthService();
   final _http = ResilientHttp();
 
@@ -206,7 +228,10 @@ class ApiService {
     required String messageContent,
   }) async {
     try {
-      final normalized = messageContent.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      final normalized = messageContent.trim().toLowerCase().replaceAll(
+        RegExp(r'\s+'),
+        ' ',
+      );
       final messageHash = sha256.convert(utf8.encode(normalized)).toString();
 
       final result = await _http.post(
@@ -242,13 +267,14 @@ class ApiService {
     double? lat,
     double? lng,
     String? idempotencyKey,
+    String message = 'Emergency SOS triggered from app',
   }) async {
     try {
       final result = await _http.post(
         Uri.parse('$_baseUrl/sos'),
         headers: _headers,
         body: jsonEncode({
-          'message': 'Emergency SOS triggered from app',
+          'message': message,
           'latitude': lat,
           'longitude': lng,
           if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
@@ -458,11 +484,16 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>?> saveHealthProfile(
-    Map<String, dynamic> data, {int? elderId}
-  ) async {
+    Map<String, dynamic> data, {
+    int? elderId,
+  }) async {
     try {
       final result = await _http.post(
-        Uri.parse(elderId == null ? '$_baseUrl/health/profile' : '$_baseUrl/guardian/elder/$elderId/profile'),
+        Uri.parse(
+          elderId == null
+              ? '$_baseUrl/health/profile'
+              : '$_baseUrl/guardian/elder/$elderId/profile',
+        ),
         headers: _headers,
         body: jsonEncode(data),
       );
@@ -615,20 +646,24 @@ class ApiService {
   Future<({bool ok, String message})> linkElder(String elderPhone) async {
     try {
       final result = await _http.post(
-        Uri.parse('$_baseUrl/guardian/link'),
+        Uri.parse('$_baseUrl/care/requests'),
         headers: _headers,
         body: jsonEncode({'elder_phone': elderPhone}),
       );
 
       if (result.statusCode == 201 || result.isSuccess) {
-        return (ok: true, message: 'Linked successfully.');
+        return (
+          ok: true,
+          message: 'Access request sent. Waiting for elder approval.',
+        );
       }
 
       // Surface the server's explanation where it sent one.
       String detail;
       switch (result.statusCode) {
         case 404:
-          detail = 'No account found for that number. '
+          detail =
+              'No account found for that number. '
               'They need to install ElderSaathi and register first.';
           break;
         case 400:
@@ -638,7 +673,8 @@ class ApiService {
           detail = 'Your session expired. Please sign in again.';
           break;
         default:
-          detail = 'Could not link right now (error ${result.statusCode}). '
+          detail =
+              'Could not link right now (error ${result.statusCode}). '
               'Please try again.';
       }
       try {
@@ -659,7 +695,7 @@ class ApiService {
       AppLogger.error(LogCategory.network, 'linkElder error: $e');
       return (
         ok: false,
-        message: 'Could not reach the server. Check your connection.'
+        message: 'Could not reach the server. Check your connection.',
       );
     }
   }
@@ -678,29 +714,50 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> getElderCare(int elderId) async {
-    final result = await _http.get(Uri.parse('$_baseUrl/guardian/elder/$elderId/care'), headers: _headers);
-    if (!result.isSuccess) throw Exception('Shared care details are unavailable. Please try again later.');
+    final result = await _http.get(
+      Uri.parse('$_baseUrl/guardian/elder/$elderId/care'),
+      headers: _headers,
+    );
+    if (!result.isSuccess)
+      throw Exception(
+        'Shared care details are unavailable. Please try again later.',
+      );
     return jsonDecode(result.body) as Map<String, dynamic>;
   }
 
   Future<List<AlertModel>> getGuardianAlerts() async {
-    final result = await _http.get(Uri.parse('$_baseUrl/guardian/alerts'), headers: _headers);
+    final result = await _http.get(
+      Uri.parse('$_baseUrl/guardian/alerts'),
+      headers: _headers,
+    );
     if (!result.isSuccess) throw Exception('Could not load shared alerts.');
-    return (jsonDecode(result.body) as List).map((a) => AlertModel.fromJson(a)).toList();
+    return (jsonDecode(result.body) as List)
+        .map((a) => AlertModel.fromJson(a))
+        .toList();
   }
 
   Future<bool> readElderAlert(int elderId, int alertId) async {
-    final result = await _http.patch(Uri.parse('$_baseUrl/guardian/elder/$elderId/alerts/$alertId/read'), headers: _headers, body: '{}');
+    final result = await _http.patch(
+      Uri.parse('$_baseUrl/guardian/elder/$elderId/alerts/$alertId/read'),
+      headers: _headers,
+      body: '{}',
+    );
     return result.isSuccess;
   }
 
   Future<bool> unlinkElder(int elderId) async {
-    final result = await _http.delete(Uri.parse('$_baseUrl/guardian/elder/$elderId/link'), headers: _headers);
+    final result = await _http.delete(
+      Uri.parse('$_baseUrl/guardian/elder/$elderId/link'),
+      headers: _headers,
+    );
     return result.isSuccess;
   }
 
   Future<bool> deleteTask(int taskId) async {
-    final result = await _http.delete(Uri.parse('$_baseUrl/tasks/$taskId'), headers: _headers);
+    final result = await _http.delete(
+      Uri.parse('$_baseUrl/tasks/$taskId'),
+      headers: _headers,
+    );
     return result.isSuccess;
   }
 
@@ -802,7 +859,10 @@ class ApiService {
         headers: _headers,
       );
       if (result.isSuccess) {
-        final List<dynamic> data = await compute<String, dynamic>(jsonDecode, result.body);
+        final List<dynamic> data = await compute<String, dynamic>(
+          jsonDecode,
+          result.body,
+        );
         return data.map((e) => Medicine.fromJson(e)).toList();
       }
       return [];
@@ -819,7 +879,10 @@ class ApiService {
         headers: _headers,
       );
       if (result.isSuccess) {
-        final List<dynamic> data = await compute<String, dynamic>(jsonDecode, result.body);
+        final List<dynamic> data = await compute<String, dynamic>(
+          jsonDecode,
+          result.body,
+        );
         return data.map((e) => UserMedication.fromJson(e)).toList();
       }
       return [];
@@ -847,9 +910,13 @@ class ApiService {
         'time_of_day': timeOfDay,
         'notes': notes,
       };
-      
+
       final result = await _http.post(
-        Uri.parse(elderId == null ? '$_baseUrl/user/medications' : '$_baseUrl/guardian/elder/$elderId/medications'),
+        Uri.parse(
+          elderId == null
+              ? '$_baseUrl/user/medications'
+              : '$_baseUrl/guardian/elder/$elderId/medications',
+        ),
         headers: _headers,
         body: jsonEncode(body),
       );
@@ -867,7 +934,11 @@ class ApiService {
   Future<bool> deleteUserMedication(int medId, {int? elderId}) async {
     try {
       final result = await _http.delete(
-        Uri.parse(elderId == null ? '$_baseUrl/user/medications/$medId' : '$_baseUrl/guardian/elder/$elderId/medications/$medId'),
+        Uri.parse(
+          elderId == null
+              ? '$_baseUrl/user/medications/$medId'
+              : '$_baseUrl/guardian/elder/$elderId/medications/$medId',
+        ),
         headers: _headers,
       );
       return result.statusCode == 204 || result.isSuccess;
@@ -886,7 +957,9 @@ class ApiService {
         body: jsonEncode(taskData),
       );
       if (result.isSuccess) {
-        return TaskModel.fromJson(await compute<String, dynamic>(jsonDecode, result.body));
+        return TaskModel.fromJson(
+          await compute<String, dynamic>(jsonDecode, result.body),
+        );
       }
       return null;
     } catch (e) {
@@ -906,7 +979,10 @@ class ApiService {
       }
       return null;
     } catch (e) {
-      AppLogger.error(LogCategory.network, 'getGuardianAssignedTasks error: $e');
+      AppLogger.error(
+        LogCategory.network,
+        'getGuardianAssignedTasks error: $e',
+      );
       return null;
     }
   }
@@ -918,7 +994,10 @@ class ApiService {
         headers: _headers,
       );
       if (result.isSuccess) {
-        final List<dynamic> data = await compute<String, dynamic>(jsonDecode, result.body);
+        final List<dynamic> data = await compute<String, dynamic>(
+          jsonDecode,
+          result.body,
+        );
         return data.map((e) => TaskModel.fromJson(e)).toList();
       }
       return [];
@@ -928,7 +1007,11 @@ class ApiService {
     }
   }
 
-  Future<TaskModel?> updateTaskStatus(int taskId, String status, {int? snoozeMinutes}) async {
+  Future<TaskModel?> updateTaskStatus(
+    int taskId,
+    String status, {
+    int? snoozeMinutes,
+  }) async {
     try {
       final Map<String, dynamic> body = {'status': status};
       if (snoozeMinutes != null) {
@@ -940,7 +1023,9 @@ class ApiService {
         body: jsonEncode(body),
       );
       if (result.isSuccess) {
-        return TaskModel.fromJson(await compute<String, dynamic>(jsonDecode, result.body));
+        return TaskModel.fromJson(
+          await compute<String, dynamic>(jsonDecode, result.body),
+        );
       }
       return null;
     } catch (e) {
@@ -956,7 +1041,10 @@ class ApiService {
         headers: _headers,
       );
       if (result.isSuccess) {
-        final List<dynamic> data = await compute<String, dynamic>(jsonDecode, result.body);
+        final List<dynamic> data = await compute<String, dynamic>(
+          jsonDecode,
+          result.body,
+        );
         return data.cast<Map<String, dynamic>>();
       }
       return [];
@@ -966,4 +1054,3 @@ class ApiService {
     }
   }
 }
-

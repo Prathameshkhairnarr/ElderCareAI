@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import 'api_service.dart';
+import 'auth_service.dart';
 import 'app_logger.dart';
 import 'voice_alert_service.dart';
 
@@ -104,7 +105,10 @@ class EmergencyService extends ChangeNotifier {
     try {
       final apiContacts = await _api.getContacts();
       if (apiContacts == null) {
-        AppLogger.info(LogCategory.sos, 'API unreachable, using local contacts');
+        AppLogger.info(
+          LogCategory.sos,
+          'API unreachable, using local contacts',
+        );
         return;
       }
       _contacts = apiContacts.map((e) => EmergencyContact.fromJson(e)).toList();
@@ -163,7 +167,7 @@ class EmergencyService extends ChangeNotifier {
   // 🚨 TRIGGER SOS 🚨
   /// Returns true if SOS was successfully sent (SMS + backend).
   /// Protected against: rapid taps, concurrent calls, slow GPS, no GPS, offline.
-  Future<bool> triggerSOS() async {
+  Future<bool> triggerSOS({String source = 'manual'}) async {
     // Anti-spam cooldown
     if (cooldownRemaining > 0) {
       _lastStatus = "Please wait ${cooldownRemaining}s before sending again";
@@ -175,6 +179,21 @@ class EmergencyService extends ChangeNotifier {
     _isSending = true;
     _lastStatus = "Starting Emergency sequence...";
     notifyListeners();
+
+    if (source == 'shake') {
+      final key = const Uuid().v4();
+      const message =
+          'SOS triggered by repeated vigorous phone shaking. Please contact the elder. This is a motion alert, not a medical diagnosis.';
+      final ok = await _api.triggerSos(idempotencyKey: key, message: message);
+      if (!ok) await _queuePendingSos(idempotencyKey: key, message: message);
+      _lastSosTime = DateTime.now();
+      _isSending = false;
+      _lastStatus = ok
+          ? 'SOS shared with your approved guardians.'
+          : 'No connection. SOS queued; call your guardian directly.';
+      notifyListeners();
+      return ok;
+    }
 
     // Generate idempotency key for this SOS trigger
     final idempotencyKey = const Uuid().v4();
@@ -337,6 +356,7 @@ class EmergencyService extends ChangeNotifier {
     double? lat,
     double? lng,
     String? idempotencyKey,
+    String message = 'Emergency SOS triggered from app',
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -352,9 +372,10 @@ class EmergencyService extends ChangeNotifier {
       }
 
       final payload = jsonEncode({
+        'user_id': AuthService().currentUser?.id,
         'latitude': lat,
         'longitude': lng,
-        'message': 'Emergency SOS triggered from app',
+        'message': message,
         'timestamp': DateTime.now().toIso8601String(),
         'idempotency_key': idempotencyKey,
         'retries': 0,
@@ -378,6 +399,10 @@ class EmergencyService extends ChangeNotifier {
       for (final item in pending) {
         try {
           final data = jsonDecode(item) as Map<String, dynamic>;
+          if (data['user_id'] != AuthService().currentUser?.id) {
+            remaining.add(item);
+            continue;
+          }
           final retries = (data['retries'] as int?) ?? 0;
 
           if (retries >= 3) {
@@ -392,6 +417,9 @@ class EmergencyService extends ChangeNotifier {
             lat: data['latitude'] as double?,
             lng: data['longitude'] as double?,
             idempotencyKey: data['idempotency_key'] as String?,
+            message:
+                data['message'] as String? ??
+                'Emergency SOS triggered from app',
           );
 
           if (!ok) {

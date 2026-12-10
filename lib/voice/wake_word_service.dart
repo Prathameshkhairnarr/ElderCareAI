@@ -1,208 +1,169 @@
 import 'dart:async';
-import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+
 import '../services/app_logger.dart';
+import 'android_voice_stream.dart';
+import 'speech_service.dart';
 
-/// Wake word detection service using speech_to_text for offline keyword spotting.
-///
-/// Listens for "Hey Veda" or similar phrases to activate
-/// the voice assistant without touching the phone.
-///
-/// Uses a periodic watchdog timer to guarantee STT restarts
-/// even if callbacks fail silently.
+/// Listens for a greeting while the assistant is idle.
 class WakeWordService {
-  WakeWordService._();
-  static final WakeWordService instance = WakeWordService._();
+  WakeWordService(this._speech);
 
-  final stt.SpeechToText _speech = stt.SpeechToText();
-  bool _isAvailable = false;
-  bool _isListening = false;
-  bool _isActive = false;
+  final SpeechService _speech;
+  bool _active = false;
+  Timer? _retry;
 
-  /// Callback when wake word is detected. Passes the full text recognized.
-  void Function(String recognizedText)? onWakeWordDetected;
+  AndroidVoiceStream? _androidSession;
 
-  /// Wake phrases to listen for (case-insensitive).
-  static const _wakePhrases = [
-    'hey veda',
-    'hello veda',
-    'wassup veda',
-    'whats up veda',
-    'what\'s up veda',
-    'yo veda',
-    // Common STT phonetic variants
-    'hey wada',
-    'hey vada',
-    'hello wada',
-    'hello vada',
-    'yo wada',
-    'yo vada',
-  ];
+  // Keep known speech-recognition variants of Veda. Word boundaries prevent
+  // ordinary mentions and longer words such as "Vedanta" from waking the mic.
+  static final _greeting = RegExp(
+    r"\b(?:hey|hello|hi|yo|hiya|good\s+(?:morning|afternoon|evening|day|night)|"
+    r"what(?:['’]s|s|\s+is)\s+up|wassup|sup|howdy|namaste|namaskar|pranam|"
+    r"salaam|sat\s+sri\s+akal)[\s,!.?]+(?:veda|vada|wada|vader)\b"
+    r'|\byeah[\s,!.?]+vader\b'
+    r'|^\s*your[\s,!.?]+vader(?=[\s,!.?]*$)'
+    r'|^\s*your[\s,!.?]+vader(?=[\s,!.?]*$)'
+    r'|(?:^|\s)(?:नमस्ते|नमस्कार|प्रणाम|हाय|हेलो|हे)[\s,!.?]+'
+    r'वेदा(?=$|[\s,!.?:।])',
+    caseSensitive: false,
+    unicode: true,
+  );
 
-  /// Cooldown to prevent rapid re-triggers.
-  DateTime _lastTrigger = DateTime(2000);
-  static const _triggerCooldown = Duration(seconds: 5);
+  /// Returns the command following a greeting, or null if no greeting matched.
+  static String? commandAfterGreeting(String text) {
+    final match = _greeting.firstMatch(text);
+    if (match == null) return null;
+    return text
+        .substring(match.end)
+        .replaceFirst(RegExp(r'^[\s,!.?:;…।–—-]+'), '')
+        .trim();
+  }
 
-  /// Watchdog timer — restarts STT if it dies silently.
-  Timer? _watchdogTimer;
-  static const _watchdogInterval = Duration(seconds: 35);
-
-  /// Whether wake word detection is active.
-  bool get isActive => _isActive;
-
-  /// Initialize the speech engine for wake word detection.
-  Future<bool> initialize() async {
-    try {
-      _isAvailable = await _speech.initialize(
-        onError: (error) {
-          AppLogger.warn(
-            LogCategory.lifecycle,
-            '[WAKE] STT error: ${error.errorMsg}',
-          );
-          _isListening = false;
-          // Auto-restart after error if still active
-          if (_isActive) {
-            Future.delayed(const Duration(seconds: 2), () => _startListening());
-          }
-        },
-        onStatus: (status) {
-          if (status == 'notListening' || status == 'done') {
-            _isListening = false;
-            // Auto-restart when STT stops if still active
-            if (_isActive) {
-              Future.delayed(
-                const Duration(seconds: 1),
-                () => _startListening(),
-              );
-            }
-          }
-        },
-      );
-      return _isAvailable;
-    } catch (e) {
-      AppLogger.error(LogCategory.lifecycle, '[WAKE] Init failed: $e');
-      return false;
+  void start(void Function(String command) onWake) {
+    if (_active) return;
+    _active = true;
+    AppLogger.info(LogCategory.voice, '[WAKE] Detection enabled');
+    if (AndroidVoiceStream.isSupported) {
+      unawaited(_startAndroid(onWake));
+    } else {
+      _schedule(onWake, Duration.zero);
     }
   }
 
-  /// Start wake word detection.
-  Future<void> start() async {
-    if (_isActive) return;
-
-    if (!_isAvailable) {
-      final ok = await initialize();
-      if (!ok) {
+  Future<void> _startAndroid(void Function(String) onWake) async {
+    final session = AndroidVoiceStream();
+    _androidSession = session;
+    try {
+      final permission = await Permission.microphone.request();
+      if (_androidSession != session) return;
+      if (!permission.isGranted) {
+        _active = false;
+        _androidSession = null;
         AppLogger.warn(
-          LogCategory.lifecycle,
-          '[WAKE] Cannot start — STT not available',
+          LogCategory.voice,
+          '[WAKE] Microphone permission denied',
         );
         return;
       }
+      await session.start((call) async {
+        final command = call.method == 'utterance'
+            ? commandAfterGreeting((call.arguments as Map)['text'] as String)
+            : null;
+        if (command == null && call.method != 'failure') return;
+        await _stopAndroid(session);
+        if (_androidSession != session) return;
+        _androidSession = null;
+        if (command != null) {
+          _active = false;
+          AppLogger.info(LogCategory.voice, '[WAKE] Greeting recognized');
+          onWake(command);
+        } else {
+          AppLogger.warn(LogCategory.voice, '[WAKE] Restarting audio stream');
+          _retry = Timer(const Duration(seconds: 3), () {
+            if (_active) unawaited(_startAndroid(onWake));
+          });
+        }
+      });
+    } on Exception catch (error) {
+      session.detach();
+      if (_androidSession != session) return;
+      _androidSession = null;
+      _active = false;
+      AppLogger.warn(
+        LogCategory.voice,
+        '[WAKE] Could not start audio stream: $error',
+      );
     }
-
-    _isActive = true;
-    await _startListening();
-    _startWatchdog();
-    AppLogger.info(LogCategory.lifecycle, '[WAKE] Wake word detection STARTED');
   }
 
-  /// Stop wake word detection completely.
-  void stop() {
-    _isActive = false;
-    _stopListening();
-    _stopWatchdog();
-    AppLogger.info(LogCategory.lifecycle, '[WAKE] Wake word detection STOPPED');
+  Future<void> _stopAndroid(AndroidVoiceStream session) async {
+    try {
+      await session.stop();
+    } on PlatformException catch (error) {
+      AppLogger.warn(
+        LogCategory.voice,
+        '[WAKE] Could not stop audio stream: $error',
+      );
+    }
   }
 
-  /// Start the watchdog timer that ensures STT keeps restarting.
-  void _startWatchdog() {
-    _stopWatchdog();
-    _watchdogTimer = Timer.periodic(_watchdogInterval, (_) {
-      if (_isActive && !_isListening) {
-        AppLogger.info(
-          LogCategory.lifecycle,
-          '[WAKE] Watchdog: STT died silently — restarting',
+  void _schedule(void Function(String command) onWake, Duration delay) {
+    _retry?.cancel();
+    _retry = Timer(delay, () {
+      if (!_active) return;
+      // Some recognizers end without delivering a result or status callback.
+      _retry = Timer(const Duration(seconds: 35), () {
+        AppLogger.warn(
+          LogCategory.voice,
+          '[WAKE] Recognition session timed out',
         );
-        _startListening();
-      }
+        unawaited(_speech.cancel());
+        _schedule(onWake, const Duration(seconds: 1));
+      });
+      unawaited(
+        _speech.startListening(
+          localeId: 'en_IN',
+          listenFor: const Duration(seconds: 30),
+          pauseFor: const Duration(seconds: 2),
+          onResult: (text) {
+            if (!_active) return;
+            final command = commandAfterGreeting(text);
+            if (command == null) {
+              _schedule(onWake, const Duration(milliseconds: 400));
+              return;
+            }
+            _active = false;
+            _retry?.cancel();
+            AppLogger.info(LogCategory.voice, '[WAKE] Greeting recognized');
+            unawaited(_speech.cancel());
+            onWake(command);
+          },
+          onTimeout: () {
+            if (!_active) return;
+            final delay = _speech.isAvailable
+                ? const Duration(seconds: 1)
+                : const Duration(seconds: 10);
+            _schedule(onWake, delay);
+          },
+        ),
+      );
     });
   }
 
-  void _stopWatchdog() {
-    _watchdogTimer?.cancel();
-    _watchdogTimer = null;
-  }
-
-  Future<void> _startListening() async {
-    if (!_isActive || _isListening) return;
-
-    _isListening = true;
-
-    try {
-      await _speech.listen(
-        onResult: (result) {
-          final text = result.recognizedWords.toLowerCase();
-
-          // Check for wake phrase in recognized text
-          for (final phrase in _wakePhrases) {
-            if (text.contains(phrase)) {
-              final now = DateTime.now();
-              if (now.difference(_lastTrigger) > _triggerCooldown) {
-                _lastTrigger = now;
-                AppLogger.info(
-                  LogCategory.lifecycle,
-                  '[WAKE] Wake word detected: "$phrase" in "$text"',
-                );
-
-                // Stop wake-word STT cleanly before handing mic to VoiceController
-                _isActive = false;
-                _stopWatchdog();
-                _speech.cancel().whenComplete(() {
-                  _isListening = false;
-                  onWakeWordDetected?.call(text);
-                });
-              }
-              break;
-            }
-          }
-        },
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 10),
-        listenOptions: stt.SpeechListenOptions(
-          partialResults: true,
-          cancelOnError: false,
-          listenMode: stt.ListenMode.dictation, // Allows longer sentences
-        ),
-        localeId: 'en_IN', // English for better "hey veda" detection
-      );
-    } catch (e) {
-      _isListening = false;
-      AppLogger.error(LogCategory.lifecycle, '[WAKE] Listen failed: $e');
-      // Retry after delay
-      if (_isActive) {
-        Future.delayed(const Duration(seconds: 3), () => _startListening());
-      }
+  Future<void> stop() async {
+    if (!_active) return;
+    _active = false;
+    _retry?.cancel();
+    if (AndroidVoiceStream.isSupported) {
+      final session = _androidSession;
+      _androidSession = null;
+      if (session == null) return;
+      await _stopAndroid(session);
+    } else {
+      await _speech.cancel();
     }
-  }
-
-  void _stopListening() {
-    try {
-      _speech.cancel();
-    } catch (_) {}
-    _isListening = false;
-  }
-
-  /// Resume wake word detection after assistant finishes.
-  void resume() {
-    if (!_isActive) {
-      _isActive = true;
-      _startListening();
-      _startWatchdog();
-      AppLogger.info(LogCategory.lifecycle, '[WAKE] Wake word detection RESUMED');
-    }
-  }
-
-  /// Clean up.
-  void dispose() {
-    stop();
   }
 }

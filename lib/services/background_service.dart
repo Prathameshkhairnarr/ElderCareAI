@@ -20,6 +20,7 @@ import 'alert_policy.dart';
 import 'app_logger.dart';
 import 'voice_alert_service.dart';
 import 'task_reminder_service.dart';
+import 'guardian_sos_delivery.dart';
 
 // NOTE: initializeBackgroundService() stub removed.
 // The actual background init is initECAIBackground() at the bottom of this file.
@@ -140,7 +141,10 @@ Future<void> ensureEnvLoaded() async {
   try {
     if (dotenv.isInitialized && dotenv.env.isNotEmpty) return;
     await dotenv.load(fileName: '.env');
-    AppLogger.info(LogCategory.lifecycle, 'dotenv loaded in background isolate');
+    AppLogger.info(
+      LogCategory.lifecycle,
+      'dotenv loaded in background isolate',
+    );
   } catch (e) {
     AppLogger.warn(
       LogCategory.lifecycle,
@@ -188,8 +192,8 @@ Future<void> processSms(String body, String sender) async {
 
     // ── STEP 2: Analysis — on device, no network ──
     await SmsIntelligence.warmUp(
-      promotedHeaders:
-          (prefs.getStringList('user_promoted_dlt_headers') ?? []).toSet(),
+      promotedHeaders: (prefs.getStringList('user_promoted_dlt_headers') ?? [])
+          .toSet(),
     );
 
     final verdict = SmsIntelligence.analyze(
@@ -379,8 +383,7 @@ Future<void> _recordSafetyAlert(
     final severity = verdict.action == SmsAction.block
         ? (verdict.fraudScore >= 85 ? 'critical' : 'high')
         : 'medium';
-    final preview =
-        body.length > 100 ? '${body.substring(0, 100)}...' : body;
+    final preview = body.length > 100 ? '${body.substring(0, 100)}...' : body;
     alerts.insert(
       0,
       jsonEncode({
@@ -478,8 +481,8 @@ Future<void> _syncWithBackend(
             // Retained for older server builds that validate this field.
             'label': verdict.isFraud
                 ? (verdict.mechanisms.contains(FraudMechanism.hostileLink)
-                    ? 'PHISHING_LINK'
-                    : 'SCAM')
+                      ? 'PHISHING_LINK'
+                      : 'SCAM')
                 : 'SAFE',
             'category': verdict.category.name,
             'sender_class': verdict.senderClass.name,
@@ -587,7 +590,13 @@ void onStart(ServiceInstance service) async {
       }
     }
 
+    final guardianTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => GuardianSosDelivery.poll(),
+    );
+    unawaited(GuardianSosDelivery.poll());
     service.on('stopService').listen((_) {
+      guardianTimer.cancel();
       service.stopSelf();
     });
 
@@ -608,9 +617,11 @@ void onStart(ServiceInstance service) async {
     try {
       TaskReminderService().startPolling();
     } catch (e) {
-      AppLogger.error(LogCategory.lifecycle, 'TaskReminderService init failed: $e');
+      AppLogger.error(
+        LogCategory.lifecycle,
+        'TaskReminderService init failed: $e',
+      );
     }
-
 
     // ── SMS Listener ──
     try {
@@ -681,7 +692,9 @@ void onStart(ServiceInstance service) async {
 /// so a second alert would silently replace the first.
 int _notificationSeq = 1000;
 int _nextNotificationId() {
-  _notificationSeq = _notificationSeq >= 0x7FFFFFF0 ? 1000 : _notificationSeq + 1;
+  _notificationSeq = _notificationSeq >= 0x7FFFFFF0
+      ? 1000
+      : _notificationSeq + 1;
   return _notificationSeq;
 }
 
@@ -779,4 +792,3 @@ Future<void> initECAIBackground() async {
 
   service.startService();
 }
-

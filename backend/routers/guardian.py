@@ -42,6 +42,9 @@ def read_elder_alert(elder_id: int, alert_id: int, current_user: User = Depends(
 @router.delete("/guardian/elder/{elder_id}/link", status_code=204)
 def unlink_elder(elder_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     linked_elder(elder_id, current_user, db)
+    from database.models import GuardianAccess
+    db.query(GuardianAccess).filter_by(elder_id=elder_id, guardian_id=current_user.id).update(
+        {"status": "revoked", "veda_approved": False, "veda_enabled": False})
     db.query(Guardian).filter(Guardian.user_id == elder_id, phone_matches(Guardian.phone, current_user.phone)).delete(synchronize_session=False)
     db.commit()
 
@@ -148,51 +151,10 @@ def add_guardian(
     db.refresh(new_guardian)
     return new_guardian
 
-@router.post("/guardian/link", response_model=guardian_schemas.GuardianResponse, status_code=status.HTTP_201_CREATED)
-def link_elder(
-    req: guardian_schemas.LinkElderRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Link an existing Elder profile to the current Guardian."""
-    if current_user.role != "guardian":
-        raise HTTPException(status_code=403, detail="Guardian account required")
-    normalized_elder_phone = normalize_phone(req.elder_phone)
-    elder = db.query(User).filter(phone_matches(User.phone, normalized_elder_phone), User.role == "elder", User.is_active == True).first()
-    
-    if not elder or elder.role != "elder":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User with this phone number not found. They must install the app first."
-        )
-    
-    normalized_guardian_phone = normalize_phone(current_user.phone)
-    existing = (
-        db.query(Guardian)
-        .filter(Guardian.user_id == elder.id, phone_matches(Guardian.phone, normalized_guardian_phone))
-        .first()
-    )
-    
-    if existing:
-        return existing
-
-    count = db.query(Guardian).filter(Guardian.user_id == elder.id).count()
-    if count >= 5:
-        raise HTTPException(status_code=400, detail="This elder already has five guardians.")
-        
-    new_guardian = Guardian(
-        user_id=elder.id,
-        name=current_user.name,
-        phone=normalized_guardian_phone,
-        email=getattr(current_user, "email", None),
-        is_primary=count == 0
-    )
-    
-    db.add(new_guardian)
-    db.commit()
-    db.refresh(new_guardian)
-    return new_guardian
-
+@router.post("/guardian/link", status_code=202)
+def link_elder(req: guardian_schemas.LinkElderRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from routers.guardian_access import request_access
+    return request_access(req, current_user, db)
 
 
 @router.get("/guardians", response_model=List[guardian_schemas.GuardianResponse])

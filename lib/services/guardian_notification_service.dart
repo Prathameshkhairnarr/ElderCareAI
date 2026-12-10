@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/alert_model.dart';
 import 'auth_service.dart';
 import 'api_service.dart';
+import 'guardian_sos_delivery.dart';
+import '../models/sos_popup_window.dart';
 
 /// Poll-driven notifications while the Guardian app is running. Preferences and
 /// delivered IDs are account-scoped so a refresh never replays old notifications.
@@ -35,8 +37,10 @@ class GuardianNotificationService {
             ?.requestNotificationsPermission();
         _ready = true;
       }
+      await GuardianSosDelivery.deliver(alerts, user.id);
       final seen = (prefs.getStringList('${key}delivered') ?? []).toSet();
       for (final a in alerts) {
+        if (SosPopupWindow.isSos(a)) continue;
         final id = a.id.toString();
         if (seen.contains(id)) continue;
         seen.add(id);
@@ -69,8 +73,34 @@ class GuardianNotificationService {
       }
       final now = DateTime.now();
       final today = '${now.year}-${now.month}-${now.day}';
+      if (prefs.getBool('${key}overdue') ?? false) {
+        final data = await ApiService().getGuardianAssignedTasks(user.id);
+        final delivered = (prefs.getStringList('${key}overdue_delivered') ?? [])
+            .toSet();
+        for (final task in (data?['tasks'] as List? ?? [])) {
+          final raw = task['scheduled_time'] as String?;
+          if (raw == null || task['status'] == 'done') continue;
+          final due = DateTime.tryParse(
+            RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(raw) ? raw : '${raw}Z',
+          );
+          final id = task['id'].toString();
+          if (due != null && due.isBefore(now) && !delivered.contains(id)) {
+            await _show(
+              3000000 + (task['id'] as int),
+              'Care task overdue',
+              task['title'] as String,
+            );
+            delivered.add(id);
+          }
+        }
+        await prefs.setStringList(
+          '${key}overdue_delivered',
+          delivered.toList(),
+        );
+      }
+
       if (elders.isNotEmpty &&
-          now.hour >= 18 &&
+          now.hour >= 20 &&
           (prefs.getBool('${key}summary') ?? false) &&
           prefs.getString('${key}summary_date') != today) {
         final tasks = await ApiService().getGuardianAssignedTasks(user.id);

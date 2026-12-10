@@ -9,6 +9,7 @@ import 'services/background_service.dart';
 import 'services/sms_listener_service.dart';
 import 'services/sms_intelligence/sms_intelligence.dart';
 import 'services/shake_detector_service.dart';
+import 'widgets/shake_sos_overlay.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/risk_score_provider.dart';
 import 'services/app_logger.dart';
@@ -243,7 +244,7 @@ class ElderCareApp extends StatelessWidget {
               data: MediaQuery.of(
                 context,
               ).copyWith(textScaler: TextScaler.linear(scale)),
-              child: child!,
+              child: ShakeSosOverlay(child: child!),
             );
           },
         );

@@ -1,5 +1,8 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.net.URI
+import java.security.MessageDigest
+import java.util.HexFormat
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
@@ -65,4 +68,55 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+    implementation("com.alphacephei:vosk-android:0.3.75")
 }
+
+// Bundle the verified model in the APK so wake detection works offline.
+val wakeModelName = "vosk-model-small-en-us-0.15"
+val wakeModelChecksum = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+val wakeModelUrl = "https://alphacephei.com/vosk/models/$wakeModelName.zip"
+val wakeModelArchive = rootProject.layout.buildDirectory.file("veda-wake-model.zip")
+val downloadWakeModel = tasks.register("downloadWakeModel") {
+    inputs.property("url", wakeModelUrl)
+    inputs.property("sha256", wakeModelChecksum)
+    outputs.file(wakeModelArchive)
+    doLast {
+        fun isValid(file: File): Boolean {
+            if (!file.isFile) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                var count = input.read(buffer)
+                while (count != -1) {
+                    digest.update(buffer, 0, count)
+                    count = input.read(buffer)
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest()) == wakeModelChecksum
+        }
+        val archive = wakeModelArchive.get().asFile
+        if (!isValid(archive)) {
+            val candidate = temporaryDir.resolve("model.zip")
+            val connection = URI(wakeModelUrl).toURL().openConnection().apply {
+                connectTimeout = 30_000
+                readTimeout = 60_000
+            }
+            connection.getInputStream().use { input ->
+                candidate.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(isValid(candidate)) { "Veda wake model checksum mismatch" }
+            candidate.copyTo(archive, overwrite = true)
+        }
+    }
+}
+val wakeAssets = layout.buildDirectory.dir("generated/vedaWakeAssets")
+tasks.register<Sync>("prepareWakeModel") {
+    dependsOn(downloadWakeModel)
+    from({ zipTree(wakeModelArchive.get().asFile) })
+    into(wakeAssets)
+    doLast {
+        destinationDir.resolve("$wakeModelName/uuid").writeText(wakeModelChecksum)
+    }
+}
+android.sourceSets["main"].assets.srcDir(wakeAssets)
+tasks.named("preBuild") { dependsOn("prepareWakeModel") }

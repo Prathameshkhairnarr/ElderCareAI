@@ -32,7 +32,10 @@ def db():
 
 
 def connect(db):
-    return link_elder(LinkElderRequest(elder_phone='+91 90000 00002'), db.get(User, 1), db)
+    from routers.guardian_access import decide, Decision
+    request = link_elder(LinkElderRequest(elder_phone='+91 90000 00002'), db.get(User, 1), db)
+    decide(request["id"], Decision(accept=True), db.get(User, 2), db)
+    return db.query(Guardian).filter_by(user_id=2).one()
 
 
 def test_phone_link_is_idempotent_and_visible(db):
@@ -102,3 +105,19 @@ def test_medications_use_linked_elder(db):
     assert len(get_elder_care(2, guardian, db)['medications']) == 1
     remove_elder_medication(2, med.id, guardian, db)
     assert get_elder_care(2, guardian, db)['medications'] == []
+
+def test_shake_sos_reaches_only_approved_guardian_and_deduplicates(db):
+    from routers.sos import trigger_sos
+    from schemas.schemas import SosRequest
+    connect(db)
+    elder, guardian, other = [db.get(User, i) for i in (2, 1, 3)]
+    body = SosRequest(message='SOS triggered by repeated vigorous phone shaking. Motion alert, not a diagnosis.', idempotency_key='isolated-shake-test')
+    first = trigger_sos(body, elder, db)
+    second = trigger_sos(body, elder, db)
+    assert first.id == second.id
+    alerts = [a for a in get_all_guardian_alerts(guardian, db) if a['alert_type'] == 'sos']
+    assert len(alerts) == 1
+    assert 'shaking' in alerts[0]['details']
+    assert get_all_guardian_alerts(other, db) == []
+    read_elder_alert(2, alerts[0]['id'], guardian, db)
+    assert [a for a in get_all_guardian_alerts(guardian, db) if a['alert_type'] == 'sos'][0]['is_read']
