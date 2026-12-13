@@ -26,7 +26,7 @@
   <img src="https://img.shields.io/github/stars/Prathameshkhairnarr/ElderCareAI?style=social" />
   <img src="https://img.shields.io/github/forks/Prathameshkhairnarr/ElderCareAI?style=social" />
   <img src="https://img.shields.io/github/last-commit/Prathameshkhairnarr/ElderCareAI?style=flat-square&color=14B8A6" />
-  <img src="https://img.shields.io/badge/License-MIT-success?style=flat-square" />
+  <img src="https://img.shields.io/badge/License-All%20Rights%20Reserved-important?style=flat-square" />
 </p>
 
 <!-- ░░ QUICK NAV ░░ -->
@@ -295,3 +295,12 @@ flutter run        # Android emulator / physical device / Web / Windows
 </div>
 
 <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:6366F1,50:3B82F6,100:14B8A6&height=140&section=footer" />
+
+
+---
+
+## License
+
+Copyright © 2026 Prathamesh Ravindra Khairnar. All rights reserved.
+
+This project is publicly visible for viewing and evaluation only. No permission is granted to copy, modify, distribute, or use it commercially without prior written permission. See [LICENSE](LICENSE) for details.
